@@ -10,6 +10,7 @@ HOME_DIR=$(eval echo ~$USERNAME)
 REPO_DIR="$HOME_DIR/BASS"
 BASS_SERVICE="/etc/systemd/system/bass.service"
 MEDIAMTX_SERVICE="/etc/systemd/system/mediamtx.service"
+RECORD_SERVICE="/etc/systemd/system/cam-record.service"
 CONFIG="/boot/firmware/config.txt"
 
 echo "==============================="
@@ -30,32 +31,36 @@ if [ ! -d "$REPO_DIR" ]; then
 fi
 
 # --- Backup boot config before touching it ---
-echo "[0/6] Backing up $CONFIG..."
+echo "[0/8] Backing up $CONFIG..."
 sudo cp "$CONFIG" "${CONFIG}.bak.$(date +%Y%m%d_%H%M%S)"
 echo "  Backup saved as ${CONFIG}.bak.*"
 
-# --- Enable camera ---
-echo "[1/6] Enabling camera..."
+# --- Install packages (a fresh flash has none of these) ---
+echo "[1/8] Installing packages..."
+sudo apt-get update
+sudo apt-get install -y ffmpeg i2c-tools rpicam-apps python3-flask python3-pip
+# The services run the system python3 as $USERNAME, so install to that user's site-packages
+pip3 install --user --break-system-packages \
+    adafruit-blinka adafruit-circuitpython-pca9685 adafruit-circuitpython-motor adafruit-circuitpython-ina219 \
+    adafruit-circuitpython-ads1x15
+echo "  Packages installed"
 
-# Only replace if the exact line exists — don't blindly sed
-if grep -q 'camera_auto_detect=1' "$CONFIG"; then
-    sudo sed -i 's/camera_auto_detect=1/camera_auto_detect=0/' "$CONFIG"
-    echo "  Set camera_auto_detect=0"
-else
-    echo "  camera_auto_detect=1 not found, skipping (already 0 or not set)"
+# --- Camera: libcamera stack (rpicam-vid); the legacy v4l2 stack is gone on Bookworm and later ---
+echo "[2/8] Checking camera config..."
+if grep -q '^camera_auto_detect=0' "$CONFIG"; then
+    sudo sed -i 's/^camera_auto_detect=0/camera_auto_detect=1/' "$CONFIG"
+    echo "  Set camera_auto_detect=1"
 fi
-
-# Only append if not already present
-grep -qxF 'start_x=1' "$CONFIG" || { echo 'start_x=1' | sudo tee -a "$CONFIG" > /dev/null; echo "  Added start_x=1"; }
-grep -qxF 'gpu_mem=128' "$CONFIG" || { echo 'gpu_mem=128' | sudo tee -a "$CONFIG" > /dev/null; echo "  Added gpu_mem=128"; }
+# start_x / gpu_mem=128 were for the legacy stack; on a 512 MB Zero 2 W gpu_mem only takes RAM away
+sudo sed -i '/^start_x=1$/d; /^gpu_mem=128$/d' "$CONFIG"
 
 # --- Enable I2C ---
-echo "[2/6] Enabling I2C..."
+echo "[3/8] Enabling I2C..."
 sudo raspi-config nonint do_i2c 0
 echo "  I2C enabled"
 
 # --- Write BASS web app service ---
-echo "[3/6] Configuring BASS web app service..."
+echo "[4/8] Configuring BASS web app service..."
 sudo bash -c "cat > $BASS_SERVICE" << EOF
 [Unit]
 Description=BASS Web App
@@ -75,7 +80,7 @@ EOF
 echo "  Written: $BASS_SERVICE"
 
 # --- Write MediaMTX service ---
-echo "[4/6] Configuring MediaMTX camera stream service..."
+echo "[5/8] Configuring MediaMTX camera stream service..."
 sudo bash -c "cat > $MEDIAMTX_SERVICE" << EOF
 [Unit]
 Description=MediaMTX Camera Stream
@@ -93,8 +98,24 @@ WantedBy=multi-user.target
 EOF
 echo "  Written: $MEDIAMTX_SERVICE"
 
+# --- Write recording service (started/stopped by the GUI's Record buttons, not at boot) ---
+echo "[6/8] Configuring camera recording service..."
+mkdir -p "$REPO_DIR/recordings"
+# %% is systemd's escape for a literal %, so ffmpeg receives cam_%Y%m%d_%H%M%S.mkv
+sudo bash -c "cat > $RECORD_SERVICE" << EOF
+[Unit]
+Description=Record RTSP cam to rolling files
+After=mediamtx.service
+
+[Service]
+ExecStart=/usr/bin/ffmpeg -rtsp_transport tcp -i rtsp://127.0.0.1:8554/cam -c copy -f segment -segment_time 300 -reset_timestamps 1 -strftime 1 $REPO_DIR/recordings/cam_%%Y%%m%%d_%%H%%M%%S.mkv
+WorkingDirectory=$REPO_DIR
+User=$USERNAME
+EOF
+echo "  Written: $RECORD_SERVICE"
+
 # --- Camera script permissions ---
-echo "[5/6] Setting camera script permissions and updating paths..."
+echo "[7/8] Setting camera script permissions and updating paths..."
 if [ -f "$REPO_DIR/start-camera.sh" ]; then
     chmod +x "$REPO_DIR/start-camera.sh"
     echo "  start-camera.sh made executable"
@@ -110,7 +131,7 @@ else
 fi
 
 # --- Enable and start services ---
-echo "[6/6] Enabling and starting services..."
+echo "[8/8] Enabling and starting services..."
 sudo systemctl daemon-reload
 sudo systemctl enable mediamtx
 sudo systemctl enable bass

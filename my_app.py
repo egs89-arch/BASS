@@ -6,12 +6,13 @@ import os
 import subprocess
 import pathlib
 
-# --- HARDWARE IMPORTS (STRIPPED DOWN) ---
+# --- HARDWARE IMPORTS ---
 import board
 import busio
 import adafruit_pca9685
 from adafruit_motor import servo
 from adafruit_ina219 import INA219
+from sensors import Sensors
 
 app = Flask(__name__)
 
@@ -23,7 +24,8 @@ def check_auth():
         abort(401)
 
 # --- GLOBAL DATA STRUCTURES ---
-# Static values kept so the frontend JS doesn't crash
+# imu1 and bend are filled by sensors.py. imu2 and the magnetometer fields stay static
+# (one IMU, and the BMI270 has no magnetometer) so the frontend JS doesn't crash
 telemetry_data = {
     "imu1": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "accX": 0.0, "accY": 0.0, "accZ": 0.0, "gyrX": 0.0, "gyrY": 0.0, "gyrZ": 0.0, "magX": 0.0, "magY": 0.0, "magZ": 0.0, "temp": 0.0},
     "imu2": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "accX": 0.0, "accY": 0.0, "accZ": 0.0, "gyrX": 0.0, "gyrY": 0.0, "gyrZ": 0.0, "magX": 0.0, "magY": 0.0, "magZ": 0.0, "temp": 0.0},
@@ -47,7 +49,7 @@ servo_params = {
 }
 
 # --- DIRECT HARDWARE INITIALIZATION ---
-print("Initializing Hardware (Servos & Battery Only)...")
+print("Initializing Hardware (Servos, Battery & Sensors)...")
 i2c = busio.I2C(board.SCL, board.SDA)
 
 pca = None
@@ -55,12 +57,24 @@ servo_0 = servo_1 = servo_2 = None
 
 ina219 = None
 
+sensors = Sensors(i2c)
+
+# CHANGED: battery voltage range now depends on which UPS board is found.
+# Target board is the Pi Zero 2 W with the UPS HAT (C): one LiPo cell, 3.2-4.2 V, at 0x43.
+# The full-size UPS HAT (A/B) has two cells in series (6.0-8.4 V); with the old one-cell
+# formula the GUI would always show 100%, so it is still detected in case the Pi is swapped.
+#   0x42: Waveshare UPS HAT (A/B) for full-size Pi, 2S 18650 pack
+#   0x43: Waveshare UPS HAT (C) for Pi Zero / Zero 2 W, 1S LiPo
+BATT_RANGES = {0x42: (6.0, 8.4), 0x43: (3.2, 4.2)}
+batt_min, batt_max = BATT_RANGES[0x43]
+
 print("Hardware Ready. Starting server...")
 
 
 # --- REAL-TIME CONTROL & SENSOR LOOP ---
 def hardware_loop():
-    global pca, servo_0, servo_1, servo_2, ina219
+    # CHANGED: batt_min/batt_max added so the loop can set the range for the detected UPS board
+    global pca, servo_0, servo_1, servo_2, ina219, batt_min, batt_max
     start_time = time.time()
 
     while True:
@@ -82,27 +96,31 @@ def hardware_loop():
                 time.sleep(5)
                 continue
 
+        # CHANGED: nested try/except replaced with a loop over both addresses,
+        # and the matching voltage range is stored when a board answers
         if ina219 is None:
-            try:
-                ina219 = INA219(i2c, addr=0x42)
-                print("Battery monitor online.")
-            except Exception:
+            for addr in (0x42, 0x43):
                 try:
-                    ina219 = INA219(i2c, addr=0x43)
-                    print("Battery monitor online.")
+                    ina219 = INA219(i2c, addr=addr)
+                    batt_min, batt_max = BATT_RANGES[addr]
+                    print(f"Battery monitor online at {hex(addr)} ({batt_min}-{batt_max} V).")
+                    break
                 except Exception:
                     pass
 
         if ina219 is not None:
             try:
                 voltage = ina219.bus_voltage
-                percent = ((voltage - 3.2) / (4.2 - 3.2)) * 100
+                # CHANGED: was ((voltage - 3.2) / (4.2 - 3.2)) * 100, hard-coded for one cell
+                percent = ((voltage - batt_min) / (batt_max - batt_min)) * 100
                 percent = max(0, min(100, percent))
                 telemetry_data["battery"]["voltage"] = f"{voltage:.2f}"
                 telemetry_data["battery"]["percent"] = f"{int(percent)}"
             except Exception:
                 telemetry_data["battery"]["voltage"] = "N/A"
                 telemetry_data["battery"]["percent"] = "N/A"
+
+        sensors.update(telemetry_data)
 
         f = gait_params['frequency']
         lam = gait_params['wavelength']
@@ -297,7 +315,7 @@ HTML_TEMPLATE = """
         <strong>UPS BATTERY:</strong> <span id="batt_display" style="font-weight: bold;">Checking...</span>
     </div>
 
-    <h1>Telemetry (Servos Only)</h1>
+    <h1>Telemetry</h1>
 
     <div class="grid">
         <div class="card">
@@ -311,7 +329,7 @@ HTML_TEMPLATE = """
                             <div class="cube__face cube__face--top"></div><div class="cube__face cube__face--bottom"></div>
                         </div>
                     </div>
-                    <div class="imu-label">Node 1 (Offline)</div>
+                    <div class="imu-label">Node 1 (BMI270)</div>
                 </div>
                 <div>
                     <div class="scene">
@@ -339,17 +357,17 @@ HTML_TEMPLATE = """
             <canvas id="accelCanvas" style="height: 120px;"></canvas>
 
             <table>
-                <tr><th colspan="4">IMU 1 Data Stream (Offline) | Temp: <span id="t1_temp">0.0</span>&deg;C</th></tr>
+                <tr><th colspan="4">IMU 1 Data Stream (BMI270) | Temp: <span id="t1_temp">0.0</span>&deg;C</th></tr>
                 <tr><th>Vector</th><th>X</th><th>Y</th><th>Z</th></tr>
-                <tr><td class="row-label">Accel (mg)</td><td id="t1_ax">0</td><td id="t1_ay">0</td><td id="t1_az">0</td></tr>
+                <tr><td class="row-label">Accel (m/s&sup2;)</td><td id="t1_ax">0</td><td id="t1_ay">0</td><td id="t1_az">0</td></tr>
                 <tr><td class="row-label">Gyro (dps)</td><td id="t1_gx">0</td><td id="t1_gy">0</td><td id="t1_gz">0</td></tr>
-                <tr><td class="row-label">Mag (&mu;T)</td><td id="t1_mx">0</td><td id="t1_my">0</td><td id="t1_mz">0</td></tr>
+                <tr><td class="row-label">Mag (none on BMI270)</td><td id="t1_mx">0</td><td id="t1_my">0</td><td id="t1_mz">0</td></tr>
             </table>
 
             <table>
                 <tr><th colspan="4">IMU 2 Data Stream (Offline) | Temp: <span id="t2_temp">0.0</span>&deg;C</th></tr>
                 <tr><th>Vector</th><th>X</th><th>Y</th><th>Z</th></tr>
-                <tr><td class="row-label">Accel (mg)</td><td id="t2_ax">0</td><td id="t2_ay">0</td><td id="t2_az">0</td></tr>
+                <tr><td class="row-label">Accel (m/s&sup2;)</td><td id="t2_ax">0</td><td id="t2_ay">0</td><td id="t2_az">0</td></tr>
                 <tr><td class="row-label">Gyro (dps)</td><td id="t2_gx">0</td><td id="t2_gy">0</td><td id="t2_gz">0</td></tr>
                 <tr><td class="row-label">Mag (&mu;T)</td><td id="t2_mx">0</td><td id="t2_my">0</td><td id="t2_mz">0</td></tr>
             </table>
