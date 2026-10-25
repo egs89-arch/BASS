@@ -24,12 +24,13 @@ def check_auth():
         abort(401)
 
 # --- GLOBAL DATA STRUCTURES ---
-# imu1 and bend are filled by sensors.py. imu2 and the magnetometer fields stay static
+# imu1, bend and sonar are filled by sensors.py. imu2 and the magnetometer fields stay static
 # (one IMU, and the BMI270 has no magnetometer) so the frontend JS doesn't crash
 telemetry_data = {
     "imu1": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "accX": 0.0, "accY": 0.0, "accZ": 0.0, "gyrX": 0.0, "gyrY": 0.0, "gyrZ": 0.0, "magX": 0.0, "magY": 0.0, "magZ": 0.0, "temp": 0.0},
     "imu2": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "accX": 0.0, "accY": 0.0, "accZ": 0.0, "gyrX": 0.0, "gyrY": 0.0, "gyrZ": 0.0, "magX": 0.0, "magY": 0.0, "magZ": 0.0, "temp": 0.0},
     "bend": {"sensor1": 512, "sensor2": 512},
+    "sonar": {"distance_mm": 0, "status": "offline"},
     "battery": {"voltage": "N/A", "percent": "N/A"},
     "servos": {"servo1_pos": 90, "servo2_pos": 90, "servo3_pos": 90}
 }
@@ -388,6 +389,12 @@ HTML_TEMPLATE = """
                 <span class="val-display" id="sens_neg_val">160</span>
             </div>
             <canvas id="bendCanvas" style="height: 220px;"></canvas>
+
+            <h2>Ultrasonic Distance (SEN0598)</h2>
+            <div style="font-family:monospace; font-size:14px; margin-bottom:5px;">
+                Distance: <span id="sonar_val">--</span> | Status: <span id="sonar_status">offline</span>
+            </div>
+            <canvas id="sonarCanvas" style="height: 120px;"></canvas>
         </div>
 
         <div class="card">
@@ -502,6 +509,7 @@ HTML_TEMPLATE = """
         let servosEnabled = { 'S1': false, 'S2': false, 'S3': false };
         let latestData = null;
         let accelHistory = [];
+        let sonarHistory = [];
         let b1_center = 512;
         let b2_center = 512;
 
@@ -515,6 +523,8 @@ HTML_TEMPLATE = """
                         x2: data.imu2.accX, y2: data.imu2.accY, z2: data.imu2.accZ
                     });
                     if (accelHistory.length > 100) accelHistory.shift();
+                    sonarHistory.push(data.sonar.status === 'ok' ? data.sonar.distance_mm : null);
+                    if (sonarHistory.length > 100) sonarHistory.shift();
                 });
         }, 100);
 
@@ -532,6 +542,17 @@ HTML_TEMPLATE = """
             document.getElementById('t1_temp').innerText = latestData.imu1.temp.toFixed(1);
             document.getElementById('b1_val').innerText = latestData.bend.sensor1;
             document.getElementById('b2_val').innerText = latestData.bend.sensor2;
+            const sonar = latestData.sonar;
+            const sonarStatus = document.getElementById('sonar_status');
+            sonarStatus.innerText = sonar.status;
+            sonarStatus.style.color = sonar.status === 'ok' ? '#00A000' : '#A00000';
+            if (sonar.status !== 'ok') {
+                document.getElementById('sonar_val').innerText = '--';
+            } else if (sonar.distance_mm === 0) {
+                document.getElementById('sonar_val').innerText = '0 mm (no echo - sensor must be underwater)';
+            } else {
+                document.getElementById('sonar_val').innerText = `${sonar.distance_mm} mm (${(sonar.distance_mm / 10).toFixed(1)} cm)`;
+            }
             if (latestData.battery.voltage === "N/A") {
                 document.getElementById('batt_display').innerText = "Data Not Available";
                 document.getElementById('batt_display').style.color = "#A00000";
@@ -551,6 +572,7 @@ HTML_TEMPLATE = """
                 document.getElementById('heading_val').innerText = displayHeading.toFixed(1);
                 drawBendAnimation(latestData.bend.sensor1, latestData.bend.sensor2);
                 drawAccelTrace();
+                drawSonarTrace();
             }
             drawBodyWave(timeVar);
             drawPWM();
@@ -593,6 +615,29 @@ HTML_TEMPLATE = """
             ctx.beginPath(); ctx.arc(sX, sY, 5, 0, Math.PI*2); ctx.fill();
             ctx.beginPath(); ctx.arc(x1, y1, 5, 0, Math.PI*2); ctx.fill();
             ctx.beginPath(); ctx.arc(x2, y2, 5, 0, Math.PI*2); ctx.fill();
+        }
+
+        function drawSonarTrace() {
+            const cvs = document.getElementById('sonarCanvas');
+            cvs.width = cvs.clientWidth; cvs.height = cvs.clientHeight;
+            const ctx = cvs.getContext('2d');
+            ctx.strokeStyle = '#E0E0E0'; ctx.lineWidth = 1;
+            for(let i=0; i<cvs.width; i+=20) { ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,cvs.height); ctx.stroke(); }
+            for(let i=0; i<cvs.height; i+=20) { ctx.beginPath(); ctx.moveTo(0,i); ctx.lineTo(cvs.width,i); ctx.stroke(); }
+            const maxMm = 3000;    // sensor range is 20-3000 mm
+            const stepX = cvs.width / 100;
+            ctx.fillStyle = '#666'; ctx.font = '11px monospace';
+            ctx.fillText('3 m', 4, 12); ctx.fillText('0', 4, cvs.height - 4);
+            ctx.strokeStyle = '#008080'; ctx.lineWidth = 2; ctx.setLineDash([]);
+            ctx.beginPath();
+            let penDown = false;
+            for(let i=0; i<sonarHistory.length; i++) {
+                const mm = sonarHistory[i];
+                if (mm === null) { penDown = false; continue; }    // gap while offline / no reply
+                const y = cvs.height - (Math.min(mm, maxMm) / maxMm) * cvs.height;
+                if (!penDown) { ctx.moveTo(i * stepX, y); penDown = true; } else ctx.lineTo(i * stepX, y);
+            }
+            ctx.stroke();
         }
 
         function drawAccelTrace() {

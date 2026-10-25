@@ -1,12 +1,16 @@
-# --- BASS SENSORS: BMI270 IMU + two flex sensors on an ADS1115 ---
+# --- BASS SENSORS: BMI270 IMU, two flex sensors on an ADS1115, SEN0598 ultrasonic ---
 # Called from my_app.py's hardware loop. Every device is optional: one that isn't found
 # (or stops answering) is retried every few seconds, and its telemetry values are left alone.
 #
-# Wiring (all on the Pi's I2C bus, pins 1/3/5/6, all 3.3V):
+# Wiring (I2C bus, pins 1/3/5/6, all 3.3V):
 #   BMI270  (0x68): 3V3, GND, SDA, SCL
 #   ADS1115 (0x48): VDD -> 3.3V, GND, SDA, SCL, ADDR -> GND
 #   Flex 1: 3.3V -> flex sensor -> ADS1115 A0 -> fixed resistor -> GND
 #   Flex 2: 3.3V -> flex sensor -> ADS1115 A1 -> fixed resistor -> GND
+# Wiring (UART, /dev/serial0):
+#   SEN0598: red -> 5V (pin 4), black -> GND (pin 14),
+#            yellow (sensor RX) <- Pi TXD (pin 8), white (sensor TX) -> Pi RXD (pin 10)
+#            (through a 10k/20k divider if the white wire idles above 3.3V)
 
 import math
 import time
@@ -16,10 +20,18 @@ from adafruit_ads1x15 import ADS1115, AnalogIn, ads1x15
 
 from bmi270_config import BMI270_CONFIG
 
+try:
+    import serial               # pyserial, for the ultrasonic sensor
+except ImportError:
+    serial = None
+
 BMI270_ADDR = 0x68          # 0x69 if the ADR jumper on the breakout is changed
 ADS1115_ADDR = 0x48
 FLEX_SUPPLY_V = 3.3         # flex dividers run from the Pi's 3.3V pin
 RETRY_S = 5.0
+SONAR_PORT = "/dev/serial0"  # Pi UART on GPIO14/15 (pins 8/10)
+SONAR_TRIGGER_S = 0.1       # one reading every 100 ms, like DFRobot's example
+SONAR_STALE_S = 1.0         # no valid reply for this long -> "no reply"
 
 # BMI270 registers (from Bosch bmi2_defs.h)
 REG_CHIP_ID = 0x00
@@ -100,11 +112,55 @@ class BMI270:
         return acc, gyr, temp
 
 
+class SEN0598:
+    """DFRobot SEN0598 underwater ultrasonic sensor, UART 115200 8N1.
+
+    Sending 0x55 triggers a reading; the reply is 0xFF, distance high byte, distance low
+    byte, checksum (low 8 bits of the sum of the first three). Distance is in mm. The
+    sensor only gets an echo underwater, so in air it reports 0.
+    """
+    def __init__(self, port=SONAR_PORT):
+        if serial is None:
+            raise RuntimeError("pyserial not installed")
+        # timeout=0 so reads never block the servo loop
+        self.ser = serial.Serial(port, 115200, timeout=0)
+        self.buf = bytearray()
+        self.last_trigger = 0.0
+        self.last_reply = None
+        self.distance_mm = 0
+
+    def poll(self):
+        """Collects any reply bytes, then triggers the next reading when due.
+        Returns True while valid replies are arriving."""
+        now = time.monotonic()
+        waiting = self.ser.in_waiting
+        if waiting:
+            self.buf += self.ser.read(waiting)
+        while len(self.buf) >= 4:
+            if self.buf[0] == 0xFF and (self.buf[0] + self.buf[1] + self.buf[2]) & 0xFF == self.buf[3]:
+                self.distance_mm = (self.buf[1] << 8) | self.buf[2]
+                self.last_reply = now
+                del self.buf[:4]
+            else:
+                del self.buf[0]         # not a valid frame here: resync on the next 0xFF
+        if now - self.last_trigger >= SONAR_TRIGGER_S:
+            self.ser.write(b"\x55")
+            self.last_trigger = now
+        return self.last_reply is not None and now - self.last_reply < SONAR_STALE_S
+
+    def close(self):
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+
+
 class Sensors:
     def __init__(self, i2c):
         self.i2c = i2c
         self.imu = None
         self.flex = None
+        self.sonar = None
         self.next_retry = 0.0
 
     def _connect(self):
@@ -122,10 +178,16 @@ class Sensors:
                 print("ADS1115 (flex sensors) online.")
             except Exception as e:
                 print(f"ADS1115 not ready, retrying in {RETRY_S:.0f}s: {e}")
+        if self.sonar is None:
+            try:
+                self.sonar = SEN0598()
+                print(f"Ultrasonic serial port {SONAR_PORT} open, waiting for sensor replies.")
+            except Exception as e:
+                print(f"Ultrasonic not ready, retrying in {RETRY_S:.0f}s: {e}")
 
     def update(self, telemetry):
         now = time.monotonic()
-        if (self.imu is None or self.flex is None) and now >= self.next_retry:
+        if (self.imu is None or self.flex is None or self.sonar is None) and now >= self.next_retry:
             self.next_retry = now + RETRY_S
             self._connect()
 
@@ -151,3 +213,14 @@ class Sensors:
             except Exception as e:
                 print(f"ADS1115 read failed, will reconnect: {e}")
                 self.flex = None
+
+        if self.sonar is not None:
+            try:
+                ok = self.sonar.poll()
+                telemetry["sonar"]["status"] = "ok" if ok else "no reply"
+                telemetry["sonar"]["distance_mm"] = self.sonar.distance_mm if ok else 0
+            except Exception as e:
+                print(f"Ultrasonic serial error, will reconnect: {e}")
+                telemetry["sonar"]["status"] = "offline"
+                self.sonar.close()
+                self.sonar = None

@@ -12,6 +12,7 @@ BASS_SERVICE="/etc/systemd/system/bass.service"
 MEDIAMTX_SERVICE="/etc/systemd/system/mediamtx.service"
 RECORD_SERVICE="/etc/systemd/system/cam-record.service"
 CONFIG="/boot/firmware/config.txt"
+CMDLINE="/boot/firmware/cmdline.txt"
 
 echo "==============================="
 echo " BASS Setup"
@@ -38,7 +39,7 @@ echo "  Backup saved as ${CONFIG}.bak.*"
 # --- Install packages (a fresh flash has none of these) ---
 echo "[1/8] Installing packages..."
 sudo apt-get update
-sudo apt-get install -y ffmpeg i2c-tools rpicam-apps python3-flask python3-pip
+sudo apt-get install -y ffmpeg i2c-tools rpicam-apps python3-flask python3-pip python3-serial
 # The services run the system python3 as $USERNAME, so install to that user's site-packages
 pip3 install --user --break-system-packages \
     adafruit-blinka adafruit-circuitpython-pca9685 adafruit-circuitpython-motor adafruit-circuitpython-ina219 \
@@ -54,10 +55,17 @@ fi
 # start_x / gpu_mem=128 were for the legacy stack; on a 512 MB Zero 2 W gpu_mem only takes RAM away
 sudo sed -i '/^start_x=1$/d; /^gpu_mem=128$/d' "$CONFIG"
 
-# --- Enable I2C ---
-echo "[3/8] Enabling I2C..."
+# --- Enable I2C, and the UART on GPIO14/15 (pins 8/10) for the ultrasonic sensor ---
+echo "[3/8] Enabling I2C and UART..."
 sudo raspi-config nonint do_i2c 0
 echo "  I2C enabled"
+# Same edits as raspi-config's "serial port on, login shell over serial off"
+if ! grep -qx 'enable_uart=1' "$CONFIG"; then
+    sudo sed -i '/^enable_uart=/d' "$CONFIG"
+    echo 'enable_uart=1' | sudo tee -a "$CONFIG" > /dev/null
+fi
+sudo sed -i -e 's/console=serial0,[0-9]* //' -e 's/console=ttyAMA0,[0-9]* //' "$CMDLINE"
+echo "  UART enabled on /dev/serial0 (serial console off)"
 
 # --- Write BASS web app service ---
 echo "[4/8] Configuring BASS web app service..."
