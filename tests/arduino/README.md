@@ -1,7 +1,10 @@
-# Arduino sensor bench test
+# Arduino sensor bench tests
 
-`sensor_check/` checks the two flex sensors and the BMI270 IMU on an Arduino Mega 2560, with no
-Pi involved. If a sensor works here but not on the robot, the fault is in the Pi wiring or software.
+Two sketches for an Arduino Mega 2560 that test sensors with no Pi involved. If a sensor works here
+but not on the robot, the fault is in the Pi wiring or software.
+
+- `sensor_check/`: the two flex sensors and the BMI270 IMU (below).
+- `sonar_test/`: the SEN0598 ultrasonic sensor (see the last section).
 
 ## Parts
 - Arduino Mega 2560 + USB cable
@@ -51,3 +54,27 @@ Send `v` for all axes and temperature, or `t` to rerun the self-test.
 - **wrong chip ID**: another device is at 0x68. Check the board is a BMI270.
 - **Bend stuck at a rail** (below 20 or above 1003): open circuit or missing resistor in that divider.
 - **Bend barely moves**: the fixed resistor is far from the sensor's resistance. Try one closer to it.
+
+## Ultrasonic sensor test (`sonar_test/`)
+Sends the SEN0598's `0x55` trigger every 100 ms at 5 V logic on the Mega's second hardware serial
+port, and prints every byte that comes back. No level converter is needed: the Mega and the sensor
+both use 5 V.
+
+| SEN0598 wire | Mega pin |
+|---|---|
+| Red | 5V |
+| Black | GND |
+| Yellow (sensor RX) | 18 (TX1) |
+| White (sensor TX) | 19 (RX1) |
+
+Open the Serial Monitor at 115200 baud.
+
+| Output | Meaning |
+|---|---|
+| `raw: FF 00 00 FF -> distance 0 mm` | Sensor works, in air |
+| `raw: FF 07 A1 A7 -> distance 1953 mm` | Sensor works, measuring underwater |
+| `raw: (nothing)` | No reply: swap pins 18/19; if still nothing, the sensor or cable may be faulty |
+| `raw: 55 ...` only | The trigger is echoing back through the wiring |
+
+If it works here but not on the Pi, the Pi's 3.3 V trigger is too weak for the sensor; put a 3.3 V/5 V
+logic level converter on the yellow and white wires.

@@ -2,7 +2,7 @@
 // Shows the two flex (bend) sensors and the SparkFun BMI270 IMU working on their own,
 // with no Pi involved. Open the Serial Monitor or Serial Plotter at 115200 baud.
 //
-// Wiring (details in arduino/README.md):
+// Wiring (details in tests/arduino/README.md):
 //   Flex 1: 5V -> flex sensor -> A0 -> fixed resistor -> GND
 //   Flex 2: 5V -> flex sensor -> A1 -> fixed resistor -> GND
 //   BMI270: 3V3 -> Mega 3.3V (NOT 5V), GND -> GND,
