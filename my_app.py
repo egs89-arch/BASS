@@ -5,6 +5,9 @@ import math
 import os
 import subprocess
 import pathlib
+import shutil
+import json
+from urllib.request import urlopen
 
 # --- HARDWARE IMPORTS ---
 import board
@@ -22,6 +25,40 @@ TOKEN = "super-secret-token"
 def check_auth():
     if request.headers.get("X-API-Token") != TOKEN:
         abort(401)
+
+# --- SYSTEM BUTTONS (pre-flight panel) ---
+# Fixed commands only: nothing typed in the browser reaches a command line.
+# setup.sh writes /etc/sudoers.d/bass so exactly these sudo commands need no password.
+# -n: fail at once instead of waiting for a password if sudo isn't allowed.
+MEDIAMTX_API = "http://127.0.0.1:9997/v3/paths/get/cam"
+SYSTEM_ACTIONS = {
+    "restart-camera": ["sudo", "-n", "systemctl", "restart", "mediamtx"],
+    "restart-app":    ["sudo", "-n", "systemctl", "restart", "bass"],
+    "reboot":         ["sudo", "-n", "systemctl", "reboot"],
+    "shutdown":       ["sudo", "-n", "systemctl", "poweroff"],
+}
+# These end this process (or the whole Pi), so they run after the reply has been sent
+DEFERRED_ACTIONS = ("restart-app", "reboot", "shutdown")
+LOG_UNITS = ("bass", "mediamtx", "cam-record")
+
+def run_cmd(args, timeout=10):
+    """Run a command; return (ok, combined output). Never raises."""
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return p.returncode == 0, ((p.stdout or "") + (p.stderr or "")).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+
+def camera_stream_ready():
+    """Ask MediaMTX whether the camera is publishing to the 'cam' path."""
+    try:
+        with urlopen(MEDIAMTX_API, timeout=1) as r:
+            ready = bool(json.load(r).get("ready"))
+        return ready, "stream live" if ready else "camera not publishing yet"
+    except Exception as e:
+        if getattr(e, "code", None) == 404:
+            return False, "camera not publishing"
+        return False, "MediaMTX not answering"
 
 # --- GLOBAL DATA STRUCTURES ---
 # imu1, bend and sonar are filled by sensors.py. imu2 and the magnetometer fields stay static
@@ -77,11 +114,14 @@ def hardware_loop():
     # CHANGED: batt_min/batt_max added so the loop can set the range for the detected UPS board
     global pca, servo_0, servo_1, servo_2, ina219, batt_min, batt_max
     start_time = time.time()
+    next_servo_retry = 0.0
 
     while True:
         elapsed = time.time() - start_time
 
-        if servo_0 is None:
+        # Retry the servo driver every 5 s without blocking the loop, so the battery and
+        # sensors keep updating while the PCA9685 is unplugged or not answering
+        if servo_0 is None and time.time() >= next_servo_retry:
             try:
                 while not i2c.try_lock():
                     pass
@@ -94,8 +134,7 @@ def hardware_loop():
                 print("Servo driver online.")
             except Exception as e:
                 print(f"Servo driver not ready, retrying in 5s: {e}")
-                time.sleep(5)
-                continue
+                next_servo_retry = time.time() + 5
 
         # CHANGED: nested try/except replaced with a loop over both addresses,
         # and the matching voltage range is stored when a board answers
@@ -188,14 +227,7 @@ def send_command():
             return jsonify({"status": "success"})
 
     elif command == 'CENTER_ALL':
-        for target in servo_params:
-            servo_params[target]['enabled'] = False
-        try:
-            if servo_0 is not None: servo_0.angle = servo_params['S1']['center']
-            if servo_1 is not None: servo_1.angle = servo_params['S2']['center']
-            if servo_2 is not None: servo_2.angle = servo_params['S3']['center']
-        except Exception:
-            pass
+        center_all()
         return jsonify({"status": "success"})
 
     elif command == 'TOGGLE_POWER':
@@ -217,23 +249,97 @@ def send_command():
 
     return jsonify({"status": "error", "message": "Unknown command"}), 400
 
+def center_all():
+    """Disable the gait and park every servo at its center (STOP button, before reboot/shutdown)."""
+    for target in servo_params:
+        servo_params[target]['enabled'] = False
+    for target, srv in (('S1', servo_0), ('S2', servo_1), ('S3', servo_2)):
+        if srv is not None:
+            try:
+                srv.angle = servo_params[target]['center']
+            except Exception:
+                pass
+
+def cmd_reply(ok, output):
+    return jsonify({"ok": ok, "output": output}), (200 if ok else 500)
+
 @app.route('/api/record/status')
 def record_status():
     check_auth()
-    p = subprocess.run(["systemctl", "is-active", "--quiet", "cam-record"])
-    return jsonify({"active": p.returncode == 0})
+    ok, _ = run_cmd(["systemctl", "is-active", "--quiet", "cam-record"])
+    return jsonify({"active": ok})
 
 @app.route('/api/record/start', methods=['POST'])
 def record_start():
     check_auth()
-    subprocess.run(["sudo", "systemctl", "start", "cam-record"])
-    return jsonify({"ok": True})
+    return cmd_reply(*run_cmd(["sudo", "-n", "systemctl", "start", "cam-record"]))
 
 @app.route('/api/record/stop', methods=['POST'])
 def record_stop():
     check_auth()
-    subprocess.run(["sudo", "systemctl", "stop", "cam-record"])
-    return jsonify({"ok": True})
+    return cmd_reply(*run_cmd(["sudo", "-n", "systemctl", "stop", "cam-record"]))
+
+@app.route('/api/preflight')
+def preflight():
+    """Everything the pre-flight panel's System Check shows. Only the servo driver is required."""
+    check_auth()
+    checks = []
+    def add(cid, label, ok, detail, required=False):
+        checks.append({"id": cid, "label": label, "ok": bool(ok), "detail": detail, "required": required})
+
+    add("servo", "Servo driver (PCA9685)", servo_0 is not None,
+        "online" if servo_0 is not None else "not answering on I2C 0x40", required=True)
+    batt = telemetry_data["battery"]
+    batt_ok = ina219 is not None and batt["voltage"] != "N/A"
+    add("battery", "Battery monitor (INA219)", batt_ok,
+        f"{batt['voltage']} V, {batt['percent']}%" if batt_ok else "not answering on I2C 0x42/0x43")
+    add("imu", "IMU (BMI270)", sensors.imu is not None,
+        "online" if sensors.imu is not None else "not answering on I2C 0x68")
+    bend = telemetry_data["bend"]
+    add("flex", "Flex sensors (ADS1115)", sensors.flex is not None,
+        f"S1 {bend['sensor1']}, S2 {bend['sensor2']}" if sensors.flex is not None else "not answering on I2C 0x48")
+    sonar = telemetry_data["sonar"]
+    add("sonar", "Ultrasonic (SEN0598)", sonar["status"] == "ok",
+        f"{sonar['distance_mm']} mm" if sonar["status"] == "ok" else sonar["status"])
+    svc_ok, svc_out = run_cmd(["systemctl", "is-active", "mediamtx"], timeout=3)
+    add("camera_service", "Camera service (mediamtx)", svc_ok, svc_out or ("active" if svc_ok else "not running"))
+    add("camera_stream", "Camera stream", *camera_stream_ready())
+    try:
+        pathlib.Path(REC_DIR).mkdir(parents=True, exist_ok=True)
+        free_gb = shutil.disk_usage(REC_DIR).free / 1e9
+        add("disk", "Free space for recordings", free_gb >= 1.0, f"{free_gb:.1f} GB free")
+    except OSError as e:
+        add("disk", "Free space for recordings", False, str(e))
+
+    return jsonify({"checks": checks, "ready": all(c["ok"] for c in checks if c["required"])})
+
+@app.route('/api/system/<action>', methods=['POST'])
+def system_action(action):
+    check_auth()
+    cmd = SYSTEM_ACTIONS.get(action)
+    if cmd is None:
+        abort(404)
+    if action not in DEFERRED_ACTIONS:
+        return cmd_reply(*run_cmd(cmd, timeout=20))
+
+    # Check sudo will allow it now, while the error can still be shown in the browser
+    allowed, out = run_cmd(["sudo", "-n", "-l"] + cmd[2:])
+    if not allowed:
+        return cmd_reply(False, "sudo refused (re-run setup.sh to install /etc/sudoers.d/bass): " + out)
+    center_all()
+    if action in ("reboot", "shutdown"):
+        run_cmd(["sudo", "-n", "systemctl", "stop", "cam-record"])    # close the recording file cleanly
+    threading.Timer(0.5, lambda: subprocess.Popen(cmd)).start()
+    return cmd_reply(True, {"restart-app": "Restarting app...", "reboot": "Rebooting...",
+                            "shutdown": "Shutting down..."}[action])
+
+@app.route('/api/logs/<unit>')
+def show_logs(unit):
+    check_auth()
+    if unit not in LOG_UNITS:
+        abort(404)
+    ok, out = run_cmd(["sudo", "-n", "journalctl", "-u", unit, "-n", "80", "--no-pager"])
+    return jsonify({"ok": ok, "unit": unit, "log": out})
 
 @app.route('/api/files')
 def list_files():
@@ -309,6 +415,23 @@ HTML_TEMPLATE = """
         input[type=range] { flex-grow: 1; margin: 0 10px; }
         .val-display { width: 35px; text-align: right; font-family: monospace; }
         canvas { background-color: #FFF; border: 1px solid #D0D0D0; display: block; margin: 10px 0; width: 100%; height: 100px; }
+        /* pre-flight panel */
+        .pf-steps { list-style: none; padding: 0; margin: 0 0 10px 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+        .pf-step { border: 1px solid #D0D0D0; padding: 8px; background: #FFF; font-size: 13px; }
+        .pf-step.locked { opacity: 0.45; pointer-events: none; }
+        .pf-step.active { border: 2px solid #0000FF; }
+        .pf-step.done { border-color: #00A000; background: #F0FFF0; }
+        .pf-step p { margin: 6px 0; color: #444; }
+        .pf-step button { margin: 3px 0; }
+        .pf-mark { display: inline-block; width: 20px; height: 20px; border-radius: 50%; background: #E8E8E8; text-align: center; line-height: 20px; font-weight: bold; margin-right: 6px; }
+        .pf-step.done .pf-mark { background: #00A000; color: #FFF; }
+        .pf-ok { color: #00A000; font-weight: bold; }
+        .pf-bad { color: #A00000; font-weight: bold; }
+        .pf-warn { color: #B06000; font-weight: bold; }
+        .btn-stop { background-color: #FFD0D0; border-color: #A00000; color: #A00000; font-weight: bold; padding: 6px 20px; }
+        .pf-system { font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-top: 1px solid #E0E0E0; padding-top: 8px; }
+        #log_view { display: none; max-height: 260px; overflow: auto; background: #1a1a1a; color: #DDD; font-size: 12px; padding: 8px; white-space: pre-wrap; margin: 8px 0 0 0; }
+        @media (max-width: 900px) { .pf-steps { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -317,6 +440,65 @@ HTML_TEMPLATE = """
     </div>
 
     <h1>Telemetry</h1>
+
+    <div class="card" id="preflight" style="margin-bottom: 20px;">
+        <h2 style="display:flex; justify-content:space-between; align-items:center;">
+            <span>Pre-flight Setup</span>
+            <span>
+                <button onclick="pfReset()" style="font-size:12px; padding:3px 8px;">Restart Sequence</button>
+                <button class="btn-stop" onclick="safeStop()">&#9632; STOP (Safe)</button>
+            </span>
+        </h2>
+        <ol class="pf-steps">
+            <li class="pf-step active" id="pf1">
+                <div><span class="pf-mark" id="pf1_mark">1</span><strong>System Check</strong></div>
+                <p>Checks every board, the camera and disk space. Re-checks every 5 s.</p>
+                <button onclick="pfCheck()">Run Check</button>
+                <button id="pf1_next" onclick="pfGo(2)" disabled>Continue</button>
+            </li>
+            <li class="pf-step locked" id="pf2">
+                <div><span class="pf-mark" id="pf2_mark">2</span><strong>Center &amp; Align</strong></div>
+                <p>Parks all servos at center. Check the horns line up with the body.</p>
+                <button onclick="pfCenter()">Center All Servos</button><br>
+                <label><input type="checkbox" id="pf_aligned" onchange="pfAlignChanged()"> Horns aligned</label><br>
+                <button id="pf2_next" onclick="pfGo(3)" disabled>Continue</button>
+            </li>
+            <li class="pf-step locked" id="pf3">
+                <div><span class="pf-mark" id="pf3_mark">3</span><strong>Tare Bend Sensors</strong></div>
+                <p>Hold the body straight, then tare so the bend plot reads zero.</p>
+                <button onclick="pfTare()">Tare Now</button>
+                <p id="pf_tare_vals"></p>
+            </li>
+            <li class="pf-step locked" id="pf4">
+                <div><span class="pf-mark" id="pf4_mark">4</span><strong>Camera &amp; Recording</strong></div>
+                <p>Stream: <span id="pf_cam">not checked</span></p>
+                <button onclick="pfRecord(true)">Start Recording</button>
+                <button onclick="pfRecord(false)">Skip</button>
+            </li>
+            <li class="pf-step locked" id="pf5">
+                <div><span class="pf-mark" id="pf5_mark">5</span><strong>Swim</strong></div>
+                <p>Turns on S1&ndash;S3 with the gait settings below.</p>
+                <button class="btn-on" onclick="pfSwim()" style="font-weight:bold;">Start Swimming</button>
+                <p id="pf_running" style="display:none; color:#00A000; font-weight:bold;">Running. Press STOP to end.</p>
+            </li>
+        </ol>
+        <table id="pf_checks">
+            <thead><tr><th style="text-align:left;">Check</th><th>Status</th><th>Detail</th><th>Fix</th></tr></thead>
+            <tbody id="pf_checks_body"><tr><td colspan="4" style="text-align:left;">Not run yet.</td></tr></tbody>
+        </table>
+        <div class="pf-system">
+            <strong>System:</strong>
+            <button onclick="sysAction('restart-camera')">Restart Camera</button>
+            <button onclick="sysAction('restart-app')">Restart App</button>
+            <button onclick="sysAction('reboot')">Reboot Pi</button>
+            <button onclick="sysAction('shutdown')">Shut Down Pi</button>
+            <span style="margin-left:10px;">Log:</span>
+            <select id="log_unit"><option>bass</option><option>mediamtx</option><option>cam-record</option></select>
+            <button onclick="showLog()">Show Log</button>
+            <span id="sys_msg" style="font-family:monospace; margin-left:10px;"></span>
+        </div>
+        <pre id="log_view"></pre>
+    </div>
 
     <div class="grid">
         <div class="card">
@@ -907,10 +1089,194 @@ HTML_TEMPLATE = """
                 .catch(()=>alert("Stop failed"));
         }
 
+        // ---------- PRE-FLIGHT SEQUENCE ----------
+        let pfStep = 1;              // 1-5 = current step, 6 = all done (swimming)
+        let pfCentered = false;
+        const PF_CAMERA_CHECKS = ['camera_service', 'camera_stream'];
+
+        function errText(e) {
+            try { return JSON.parse(e.message).output || e.message; } catch (_) { return e.message; }
+        }
+
+        function pfButton(label, onClick) {
+            const b = document.createElement('button');
+            b.textContent = label; b.onclick = onClick;
+            b.style.fontSize = '12px'; b.style.padding = '2px 8px'; b.style.marginRight = '4px';
+            return b;
+        }
+
+        function pfRender() {
+            for (let i = 1; i <= 5; i++) {
+                document.getElementById('pf' + i).className = 'pf-step ' + (i < pfStep ? 'done' : i === pfStep ? 'active' : 'locked');
+                document.getElementById('pf' + i + '_mark').innerHTML = i < pfStep ? '&#10003;' : String(i);
+            }
+            document.getElementById('pf_running').style.display = pfStep > 5 ? 'block' : 'none';
+        }
+
+        function pfGo(n) {
+            pfStep = n;
+            pfRender();
+            if (n === 4) pfCameraStatus();
+        }
+
+        function pfReset() {
+            pfCentered = false;
+            document.getElementById('pf_aligned').checked = false;
+            document.getElementById('pf2_next').disabled = true;
+            document.getElementById('pf_tare_vals').textContent = '';
+            pfGo(1);
+            pfCheck();
+        }
+
+        function pfShowChecks(data, err) {
+            const tb = document.getElementById('pf_checks_body');
+            tb.innerHTML = '';
+            if (!data) {
+                const tr = document.createElement('tr'), td = document.createElement('td');
+                td.colSpan = 4; td.style.textAlign = 'left'; td.className = 'pf-bad'; td.textContent = err;
+                tr.appendChild(td); tb.appendChild(tr);
+                document.getElementById('pf1_next').disabled = true;
+                return;
+            }
+            for (const c of data.checks) {
+                const tr = document.createElement('tr');
+                const status = c.ok ? 'OK' : (c.required ? 'FAIL' : 'WARN');
+                [c.label, status, c.detail].forEach((txt, i) => {
+                    const td = document.createElement('td');
+                    td.textContent = txt;
+                    if (i === 0) td.className = 'row-label';
+                    if (i === 1) td.className = c.ok ? 'pf-ok' : (c.required ? 'pf-bad' : 'pf-warn');
+                    tr.appendChild(td);
+                });
+                const fix = document.createElement('td');
+                if (!c.ok) {
+                    const cam = PF_CAMERA_CHECKS.includes(c.id);
+                    if (cam) fix.appendChild(pfButton('Restart Camera', () => sysAction('restart-camera')));
+                    fix.appendChild(pfButton('Show Log', () => showLog(cam ? 'mediamtx' : 'bass')));
+                }
+                tr.appendChild(fix);
+                tb.appendChild(tr);
+            }
+            const next = document.getElementById('pf1_next');
+            const allOk = data.checks.every(c => c.ok);
+            next.disabled = !data.ready;
+            next.textContent = allOk ? 'Continue' : (data.ready ? 'Continue Anyway' : 'Servo Driver Required');
+        }
+
+        async function pfCheck() {
+            try { pfShowChecks(await api('/api/preflight')); }
+            catch (e) { pfShowChecks(null, 'Check failed: ' + errText(e)); }
+        }
+
+        function pfCenter() {
+            centerAllServos();
+            pfCentered = true;
+            pfAlignChanged();
+        }
+
+        function pfAlignChanged() {
+            document.getElementById('pf2_next').disabled = !(pfCentered && document.getElementById('pf_aligned').checked);
+        }
+
+        function pfTare() {
+            const out = document.getElementById('pf_tare_vals');
+            if (!latestData) { out.textContent = 'No sensor data yet, try again.'; return; }
+            tareBend();
+            out.textContent = `Centered at S1 = ${b1_center}, S2 = ${b2_center}`;
+            pfGo(4);
+        }
+
+        async function pfCameraStatus() {
+            const el = document.getElementById('pf_cam');
+            el.textContent = 'checking...'; el.className = '';
+            try {
+                const c = (await api('/api/preflight')).checks.find(x => x.id === 'camera_stream');
+                el.textContent = c.detail; el.className = c.ok ? 'pf-ok' : 'pf-warn';
+            } catch (e) { el.textContent = 'check failed'; el.className = 'pf-bad'; }
+        }
+
+        async function pfRecord(record) {
+            if (record) {
+                try { await api('/api/record/start', 'POST'); }
+                catch (e) { alert('Start recording failed: ' + errText(e)); return; }
+                setTimeout(refreshStatus, 500);
+            }
+            pfGo(5);
+        }
+
+        function pfSwim() {
+            for (const t of ['S1', 'S2', 'S3']) {
+                if (!servosEnabled[t]) togglePower(t);
+            }
+            pfGo(6);
+        }
+
+        async function safeStop() {
+            centerAllServos();
+            try { await api('/api/record/stop', 'POST'); } catch (e) { /* not recording or no sudo: servos are still centered */ }
+            setTimeout(refreshStatus, 500);
+            setTimeout(refreshFiles, 1000);
+            if (pfStep > 5) pfGo(5);
+        }
+
+        const SYS_CONFIRM = {
+            'restart-camera': 'Restart the camera stream?',
+            'restart-app': 'Restart the BASS app? Servos will be centered; the page reloads when the app is back (about 15 s).',
+            'reboot': 'Reboot the Pi? Servos are centered and recording stops. Back in about a minute.',
+            'shutdown': 'Shut down the Pi? Servos are centered and recording stops. Wait for the green LED to stop flashing before unplugging.'
+        };
+
+        async function sysAction(action) {
+            if (!confirm(SYS_CONFIRM[action])) return;
+            const msg = document.getElementById('sys_msg');
+            msg.textContent = action + '...';
+            try {
+                const j = await api('/api/system/' + action, 'POST');
+                msg.textContent = j.output || 'Done';
+            } catch (e) {
+                msg.textContent = action + ' failed: ' + errText(e);
+                return;
+            }
+            if (action === 'restart-app' || action === 'reboot') waitForApp();
+            if (action === 'shutdown') msg.textContent = 'Shutting down. Safe to unplug once the green LED stops flashing.';
+            if (action === 'restart-camera') {
+                const cam = document.getElementById('camStream');
+                setTimeout(() => { cam.src = cam.src; }, 3000);
+                setTimeout(pfStep === 4 ? pfCameraStatus : pfCheck, 4000);
+            }
+        }
+
+        function waitForApp() {
+            const t0 = Date.now();
+            const poll = () => {
+                fetch('/api/telemetry', { cache: 'no-store' })
+                    .then(r => { if (r.ok) location.reload(); else throw new Error(); })
+                    .catch(() => { if (Date.now() - t0 < 180000) setTimeout(poll, 2000); });
+            };
+            setTimeout(poll, 4000);    // the old process answers for ~0.5 s before it exits
+        }
+
+        async function showLog(unit) {
+            const sel = document.getElementById('log_unit');
+            if (unit) sel.value = unit;
+            const pre = document.getElementById('log_view');
+            pre.style.display = 'block';
+            pre.textContent = 'Loading ' + sel.value + ' log...';
+            try {
+                const j = await api('/api/logs/' + sel.value);
+                pre.textContent = j.ok ? (j.log || '(empty)') : 'Could not read log: ' + j.log;
+                pre.scrollTop = pre.scrollHeight;
+            } catch (e) { pre.textContent = 'Could not read log: ' + errText(e); }
+        }
+
         document.getElementById('camStream').src = `http://${window.location.hostname}:8889/cam`;
         refreshFiles();
         refreshStatus();
         setInterval(refreshStatus, 5000);
+
+        pfRender();
+        pfCheck();
+        setInterval(() => { if (pfStep === 1) pfCheck(); }, 5000);
 
         requestAnimationFrame(animate);
     </script>
