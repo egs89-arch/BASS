@@ -1,0 +1,1011 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eel Tendon Calculator</title>
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --ink: #1c2230; --muted: #5f6878; --line: #dde1e7;
+  --accent: #2563eb; --accent-ink: #ffffff;
+  --backbone: #c2255c; --disc: #6b7686; --disc-fill: #cfd5dd;
+  --bulkhead: #3f679e; --bulkhead-fill: #a8c0e2;
+  --skin: rgba(120, 135, 155, 0.10); --skin-line: #a3acb9;
+  --head-fill: #c3d4ee; --tail-fill: #efc3d8;
+  --pull: #e8590c; --passive: #1c7ed6; --neutral: #6c7a89;
+  --guide: #98a1ae; --bad: #d92d2d; --bad-bg: #fdecec; --ok: #2b8a3e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12151a; --panel: #1b1f26; --ink: #e5e8ed; --muted: #9aa3b1; --line: #2d333d;
+    --accent: #6d9bff; --accent-ink: #0b1020;
+    --backbone: #f06595; --disc: #9aa3b1; --disc-fill: #39414d;
+    --bulkhead: #84a8dc; --bulkhead-fill: #2c4266;
+    --skin: rgba(200, 210, 225, 0.06); --skin-line: #5a6372;
+    --head-fill: #2c4266; --tail-fill: #5b2e44;
+    --pull: #ff922b; --passive: #4dabf7; --neutral: #8b96a5;
+    --guide: #6b7481; --bad: #ff6b6b; --bad-bg: #3b1d20; --ok: #51cf66;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { padding: 14px 20px 4px; }
+h1 { font-size: 19px; margin: 0; }
+header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+main { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; padding: 10px 20px 16px; align-items: start; }
+@media (max-width: 920px) { main { grid-template-columns: 1fr; padding: 10px 12px; } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 12px; }
+.panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 10px 0 8px; }
+.panel h2:first-child { margin-top: 2px; }
+.h2note { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
+.panel-head h2 { margin: 2px 0; }
+.views { display: grid; gap: 16px; min-width: 0; }
+
+/* slider + number box rows */
+.ctrl { display: grid; grid-template-columns: minmax(0, 1fr) 78px; gap: 0 8px; align-items: center; margin-bottom: 7px; }
+.ctrl label { grid-column: 1 / -1; font-size: 13px; display: flex; justify-content: space-between; }
+.ctrl .unit { color: var(--muted); font-size: 12px; }
+.ctrl input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
+.ctrl input[type=number] { width: 78px; font: inherit; padding: 2px 4px; background: var(--bg); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 4px; font-variant-numeric: tabular-nums; }
+.ctrl .note { grid-column: 1 / -1; font-size: 12px; color: var(--muted); min-height: 0; }
+.ctrl .note:empty { display: none; }
+.ctrl.bad input[type=number] { border-color: var(--bad); color: var(--bad); }
+.ctrl.bad .note { color: var(--bad); font-weight: 600; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--ink); padding: 4px 12px; cursor: pointer; }
+.seg button.on { background: var(--accent); color: var(--accent-ink); }
+button.act { font: inherit; width: 100%; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent);
+  background: transparent; color: var(--accent); cursor: pointer; }
+button.act:hover { background: var(--accent); color: var(--accent-ink); }
+button.link { font: inherit; border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; text-decoration: underline; }
+.base-info { font-size: 12px; color: var(--muted); }
+
+/* drawings */
+svg { display: block; width: 100%; user-select: none; }
+#fish { height: 360px; }
+.closeup-row { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; }
+@media (max-width: 760px) { .closeup-row { grid-template-columns: 1fr; } }
+#closeup, #horn { height: 380px; }
+#horn { border-left: 1px solid var(--line); }
+@media (max-width: 760px) { #horn { border-left: 0; border-top: 1px solid var(--line); } }
+.legend { font-size: 12px; color: var(--muted); }
+.sw { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin: 0 4px 0 10px; }
+.sw.pull { background: var(--pull); }
+.sw.passive { background: repeating-linear-gradient(90deg, var(--passive) 0 5px, transparent 5px 8px); }
+.sw.backbone { background: var(--backbone); }
+.sw.bulkhead { height: 10px; background: var(--bulkhead-fill); border: 1px solid var(--bulkhead); }
+.hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+
+svg text { font-size: 12px; fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
+svg text.small { font-size: 11px; fill: var(--muted); }
+svg text.title { font-size: 13px; font-weight: 600; }
+svg text.bad { fill: var(--bad); font-weight: 600; }
+svg text.pull { fill: var(--pull); }
+svg text.passive { fill: var(--passive); }
+svg .skin { fill: var(--skin); stroke: var(--skin-line); stroke-width: 1; }
+#fish .skin { cursor: pointer; }
+#fish .skin:hover { stroke: var(--accent); }
+svg .skin.selected { stroke: var(--accent); stroke-width: 2; }
+svg .head { fill: var(--head-fill); stroke: var(--bulkhead); stroke-width: 1; }
+svg .tailfin { fill: var(--tail-fill); stroke: var(--backbone); stroke-width: 1; }
+svg .bulkhead { fill: var(--bulkhead-fill); stroke: var(--bulkhead); stroke-width: 1.2; }
+svg .disc { fill: var(--disc-fill); stroke: var(--disc); stroke-width: 1.2; }
+svg .midline { fill: none; stroke: var(--guide); stroke-width: 1; stroke-dasharray: 4 3; }
+svg .backbone { fill: none; stroke: var(--backbone); stroke-width: 2.2; stroke-linejoin: round; }
+svg .tendon { fill: none; stroke-width: 1.6; stroke-linejoin: round; }
+svg .tendon.pull { stroke: var(--pull); stroke-width: 2.2; }
+svg .tendon.passive { stroke: var(--passive); stroke-dasharray: 5 3; }
+svg .tendon.neutral { stroke: var(--neutral); }
+svg .guide { stroke: var(--guide); stroke-width: 1; stroke-dasharray: 6 4; fill: none; }
+svg .chord { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; fill: none; }
+svg .anchor, svg .servo { fill: var(--ink); stroke: none; }
+svg .hole { fill: var(--panel); stroke: var(--ink); stroke-width: 1.2; }
+svg .horn { stroke: var(--ink); stroke-width: 9; stroke-linecap: round; fill: none; opacity: .8; }
+svg .horn.marker { stroke-width: 2.5; opacity: 1; }
+svg .spool { fill: var(--disc-fill); stroke: var(--ink); stroke-width: 1.5; }
+svg .horn.bad, svg .spool.bad, svg .arc.bad { stroke: var(--bad); }
+svg .ghost { stroke: var(--guide); stroke-width: 1.2; stroke-dasharray: 4 3; fill: none; }
+svg .arc { stroke: var(--accent); stroke-width: 1.4; fill: none; }
+svg .cc { stroke: var(--accent); stroke-width: 2; fill: none; }
+svg .arrow { stroke: var(--accent); stroke-width: 1.8; fill: none; }
+svg .arrowhead { fill: var(--accent); stroke: none; }
+svg .scalebar { stroke: var(--ink); stroke-width: 1.5; fill: none; }
+#fish .disc, #fish .backbone, #fish .tendon, #fish .midline, #fish text, #fish circle { pointer-events: none; }
+
+/* tables */
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; }
+th:first-child, td:first-child { text-align: left; }
+td.unit { color: var(--muted); text-align: left; }
+td.status { white-space: normal; text-align: right; }
+td.bad { color: var(--bad); background: var(--bad-bg); font-weight: 600; }
+td.ok { color: var(--ok); }
+.table-wrap { overflow-x: auto; }
+details { margin-top: 10px; }
+summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+footer { padding: 0 20px 18px; color: var(--muted); font-size: 12px; }
+footer.bad { color: var(--bad); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Eel tendon calculator</h1>
+  <p>Head pod → module 1 → module 2 → module 3 → tail fin. Top view, head on the left; θ &gt; 0 bends to the fish's right (up on screen).</p>
+</header>
+<main>
+  <aside class="panel">
+    <h2>Bend angles</h2>
+    <div id="ctrl-bend"></div>
+    <h2>Module <span class="h2note">· shared by all modules</span></h2>
+    <div id="ctrl-body"></div>
+    <h2>Actuation <span class="h2note">· shared by all modules</span></h2>
+    <div id="ctrl-act"></div>
+    <div class="row"><span>Servo output</span>
+      <div class="seg" id="mode-seg"><button type="button" data-mode="horn">Horn</button><button type="button" data-mode="spool">Spool</button></div>
+    </div>
+    <div class="row"><button type="button" class="act" id="set-base">Set current as base case</button></div>
+    <div class="base-info" id="base-info"></div>
+    <h2>Drawing only</h2>
+    <div id="ctrl-draw"></div>
+  </aside>
+  <section class="views">
+    <div class="panel">
+      <div class="panel-head"><h2>Whole fish, to scale</h2>
+        <div class="legend"><span class="sw pull"></span>pulled tendon<span class="sw passive"></span>let-out tendon<span class="sw backbone"></span>backbone<span class="sw bulkhead"></span>bulkhead</div>
+      </div>
+      <svg id="fish" role="img" aria-label="Top view of the whole fish"></svg>
+      <p class="hint">Click a module to show it in the close-up. Dots on bulkheads: servos (tail side of each module) and tendon anchors (head side).</p>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Module close-up</h2>
+        <div class="seg" id="mod-seg"><button type="button" data-mod="0">Module 1</button><button type="button" data-mod="1">Module 2</button><button type="button" data-mod="2">Module 3</button></div>
+      </div>
+      <div class="closeup-row">
+        <svg id="closeup" role="img" aria-label="Close-up of the selected module"></svg>
+        <svg id="horn" role="img" aria-label="Servo horn or spool, top view"></svg>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Outputs</h2>
+      <div class="table-wrap"><table id="out"></table></div>
+      <details><summary>Intermediates (k, g, α, ρ, chords) for hand-checking</summary>
+        <div class="table-wrap"><table id="inter"></table></div>
+      </details>
+    </div>
+  </section>
+</main>
+<footer id="selftest"></footer>
+<script>
+'use strict';
+
+// =====================================================================
+//  MODEL: every equation in this tool lives in this section.
+//  Pure functions only (no DOM, no drawing). Units inside the model:
+//    lengths mm · angles rad · torque N·mm · force N
+//  The UI converts degrees and kg·cm at the boundary (see modelInputs()).
+// =====================================================================
+const DEG = Math.PI / 180;
+const KGCM_TO_NMM = 98.0665;   // 1 kg·cm = 1 kgf × 1 cm = 9.80665 N × 10 mm
+const NMM_TO_NM = 1e-3;
+const EPS_ANGLE = 1e-12;       // |θ| below this (rad) is treated as exactly straight
+
+/**
+ * Bending geometry of one module (sketch 1).
+ * In: L_m, n_disc, t, d (mm), theta (rad, signed; only |θ| is used here).
+ */
+function moduleGeometry({ L_m, n_disc, t, d, theta }) {
+  const k = n_disc + 1;                          // number of flexible gaps
+  const g = (L_m - n_disc * t) / k;              // backbone length of one gap
+  const alpha = Math.abs(theta) / k;             // bend per gap
+  let rho, c_in, c_out;
+  if (alpha < EPS_ANGLE) {                       // θ = 0: straight, ρ = ∞, no division by zero
+    rho = Infinity;
+    c_in = g;                                    // both chords equal the gap length
+    c_out = g;
+  } else {
+    rho = g / alpha;                             // gap radius (of the backbone)
+    c_in  = 2 * (rho - d) * Math.sin(alpha / 2); // inner tendon chord across one gap
+    c_out = 2 * (rho + d) * Math.sin(alpha / 2); // outer tendon chord across one gap
+  }
+  const dL_pull = k * (g - c_in);                // pull needed on the inner tendon
+  const dL_out  = k * (c_out - g);               // let-out needed on the outer tendon
+  const slack   = dL_pull - dL_out;              // passive tendon is let out ΔL_pull but needs only ΔL_out
+  const L_in  = n_disc * t + k * c_in;           // inner tendon length within the module
+  const L_out = n_disc * t + k * c_out;          // outer tendon length within the module
+  return {
+    k, g, alpha, rho, c_in, c_out, dL_pull, dL_out, slack, L_in, L_out,
+    discsFit: g > 0,                             // flag: n_disc·t ≥ L_m leaves no flexible gap
+    rhoBelowD: rho < d,                          // flag: inner holes past the gap centre, c_in < 0
+  };
+}
+
+/**
+ * Servo angle needed to take up ΔL_pull (sketch 2). Returns φ ≥ 0 (rad);
+ * the sign of θ only picks the direction of rotation.
+ */
+function servoAngle({ dL_pull, r, mode, limit }) {
+  let phi = NaN, unreachable = false;
+  if (mode === 'horn') {
+    if (dL_pull > r) unreachable = true;         // horn hole can't travel more than r
+    else phi = Math.asin(dL_pull / r);           // horn: travel = r·sin φ
+  } else {
+    phi = dL_pull / r;                           // spool: travel = r·φ
+  }
+  const pastLimit = !unreachable && phi > limit; // flag: beyond servo travel
+  return { phi, unreachable, pastLimit };
+}
+
+/** Lever arm of the tendon about the servo shaft: horn r·cos φ, spool r. */
+function leverArm({ r, phi, mode }) {
+  return mode === 'horn' ? r * Math.cos(phi) : r;
+}
+
+/** Tendon tension and bending moment at full servo torque τ (N·mm). */
+function forces({ tau, r, d, phi, mode }) {
+  const arm = leverArm({ r, phi, mode });
+  const T = tau / arm;                           // tendon tension (N)
+  const M = T * d;                               // bending moment on the module (N·mm)
+  const forceRatio = M / tau;                    // M/τ (dimensionless)
+  return { T, M, forceRatio };
+}
+
+/**
+ * What the servo needs to HOLD the bend against the backbone's stiffness
+ * (static; backbone only: no water load, no tendon friction).
+ * Linear-elastic backbone of height H and thickness t_b bending in the top-view plane:
+ *   I = H·t_b³/12            second moment of area (mm⁴)
+ *   M_req = E·I·α/g          moment to hold the bend; α/g is the curvature of every gap (N·mm)
+ *   T_req = M_req/d          tension on the pulled tendon (N)
+ *   τ_req = T_req·arm        servo torque, arm from leverArm() at the hold angle φ (N·mm)
+ *   margin = τ/τ_req         available ÷ needed; < 1 means the servo can't hold θ
+ * In: E (MPa = N/mm²), H, t_b, g, d, r (mm), alpha, phi (rad), tau (N·mm), mode.
+ */
+function servoDemand({ E, H, t_b, alpha, g, d, r, phi, mode, tau }) {
+  const I = H * t_b ** 3 / 12;
+  const M_req = E * I * alpha / g;
+  const T_req = M_req / d;
+  const tau_req = T_req * leverArm({ r, phi, mode });
+  return { I, M_req, T_req, tau_req, margin: tau / tau_req, tooWeak: tau_req > tau };
+}
+
+/**
+ * Motion ratio θ/φ (bend per servo degree, dimensionless).
+ * At θ = 0 it is 0/0, so report the small-angle limit r/d instead
+ * (ΔL_pull → d·|θ| and φ → ΔL_pull/r, for both horn and spool).
+ */
+function motionRatio({ theta, phi, r, d }) {
+  if (Math.abs(theta) < EPS_ANGLE) return { value: r / d, isLimit: true };
+  return { value: Math.abs(theta) / phi, isLimit: false };
+}
+
+/**
+ * Full analysis of one module: geometry → servo angle → forces → ratios.
+ * In: L_m, n_disc, t, d, r, H, t_b (mm), E (MPa), tau (N·mm), limit (rad), theta (rad), mode.
+ */
+function analyzeModule(p) {
+  const geo = moduleGeometry(p);
+  const servo = servoAngle({ dL_pull: geo.dL_pull, r: p.r, mode: p.mode, limit: p.limit });
+  const ok = geo.discsFit && !servo.unreachable;
+  const f = ok ? forces({ tau: p.tau, r: p.r, d: p.d, phi: servo.phi, mode: p.mode })
+               : { T: NaN, M: NaN, forceRatio: NaN };
+  // M_req and T_req don't depend on the servo; τ_req does (NaN when the horn can't reach).
+  const need = geo.discsFit
+    ? servoDemand({ E: p.E, H: p.H, t_b: p.t_b, alpha: geo.alpha, g: geo.g, d: p.d, r: p.r,
+                    phi: servo.phi, mode: p.mode, tau: p.tau })
+    : { I: NaN, M_req: NaN, T_req: NaN, tau_req: NaN, margin: NaN, tooWeak: false };
+  const mr = ok ? motionRatio({ theta: p.theta, phi: servo.phi, r: p.r, d: p.d })
+                : { value: NaN, isLimit: false };
+  const side = Math.abs(p.theta) < EPS_ANGLE ? 0 : Math.sign(p.theta);  // +1 right tendon pulled, −1 left
+  return {
+    ...geo, ...servo, ...f, ...need,
+    theta: p.theta, side,
+    phiSigned: side === 0 ? 0 : side * servo.phi,
+    motionRatio: mr.value, motionRatioIsLimit: mr.isLimit,
+  };
+}
+
+/** Current design relative to the base design (same θ and body inputs). */
+function relativeToBase(cur, base, key) {
+  return cur[key] / base[key];
+}
+
+// =====================================================================
+//  SELF-TESTS: run once on load; results go to the browser console.
+//  Inputs are fixed here (the 38.2 mm sketch case), independent of the UI.
+// =====================================================================
+function runSelfTests() {
+  const results = [];
+  const check = (name, ok, info) => results.push({ name, ok: !!ok, info });
+  const geo = (n_disc, thetaDeg, t = 0) =>
+    moduleGeometry({ L_m: 60, n_disc, t, d: 38.2, theta: thetaDeg * DEG });
+  const near2 = (v, want) => Math.abs(v - want) < 0.005;   // equal to 2 decimals
+
+  // 1. θ = 0 → ΔL_pull = ΔL_out = slack = 0
+  for (const [n, t] of [[0, 0], [4, 0], [4, 2], [999, 0]]) {
+    const m = geo(n, 0, t);
+    check(`θ = 0, n_disc = ${n}, t = ${t}: ΔL_pull = ΔL_out = slack = 0`,
+      m.dL_pull === 0 && m.dL_out === 0 && m.slack === 0,
+      `ΔL_pull = ${m.dL_pull}, ΔL_out = ${m.dL_out}, slack = ${m.slack}`);
+  }
+
+  // 2. L_m = 60, t = 0, d = 38.2, θ = 15°
+  const a = geo(0, 15);
+  check('n_disc = 0: L_in ≈ 49.86', near2(a.L_in, 49.86), `L_in = ${a.L_in.toFixed(4)}`);
+  check('n_disc = 0: L_out ≈ 69.80', near2(a.L_out, 69.80), `L_out = ${a.L_out.toFixed(4)}`);
+  check('n_disc = 0: slack ≈ 0.34', near2(a.slack, 0.34), `slack = ${a.slack.toFixed(4)}`);
+  const b = geo(999, 15);
+  check('n_disc = 999: L_in ≈ 50.00', near2(b.L_in, 50.00), `L_in = ${b.L_in.toFixed(4)}`);
+  check('n_disc = 999: L_out ≈ 70.00', near2(b.L_out, 70.00), `L_out = ${b.L_out.toFixed(4)}`);
+
+  // 3. Small angles: slack ≈ (L_m − n_disc·t)·θ²/(12k²)
+  for (const [n, t, deg] of [[0, 0, 2], [4, 0, 3], [4, 1.5, 3], [10, 0, 1]]) {
+    const m = geo(n, deg, t), th = deg * DEG, k = n + 1;
+    const approx = (60 - n * t) * th * th / (12 * k * k);
+    const rel = Math.abs(m.slack / approx - 1);
+    check(`small angle, n_disc = ${n}, t = ${t}, θ = ${deg}°: slack ≈ (L_m − n·t)·θ²/(12k²)`,
+      rel < 1e-3, `slack = ${m.slack.toExponential(4)}, formula = ${approx.toExponential(4)}, rel. err ${rel.toExponential(1)}`);
+  }
+
+  // 4. Spool, many discs: M·θ ≈ τ·φ (work in = work out)
+  const tau = 20 * KGCM_TO_NMM;
+  for (const deg of [5, 15, 30]) {
+    const th = deg * DEG;
+    const m = analyzeModule({ L_m: 60, n_disc: 999, t: 0, d: 38.2, r: 20, tau, mode: 'spool', limit: Infinity, theta: th });
+    const lhs = m.M * th, rhs = tau * m.phi, rel = Math.abs(lhs / rhs - 1);
+    check(`spool, n_disc = 999, θ = ${deg}°: M·θ ≈ τ·φ`, rel < 1e-4,
+      `M·θ = ${lhs.toFixed(3)}, τ·φ = ${rhs.toFixed(3)} N·mm, rel. err ${rel.toExponential(1)}`);
+  }
+
+  // 5. Servo demand (TPU placeholder backbone: E 26 MPa, H 20 mm, t_b 4 mm, so E·I = 2773.3 N·mm²)
+  const bb = { E: 26, H: 20, t_b: 4, d: 38.2, r: 20, tau, limit: Infinity };
+  const h = analyzeModule({ ...bb, L_m: 150, n_disc: 4, t: 0, mode: 'horn', theta: 15 * DEG });
+  check('L_m 150, θ = 15°: M_req ≈ 4.840 N·mm (hand calc)', Math.abs(h.M_req - 4.840) < 0.001,
+    `M_req = ${h.M_req.toFixed(4)}`);
+  const ht = analyzeModule({ ...bb, L_m: 150, n_disc: 4, t: 5, mode: 'horn', theta: 15 * DEG });
+  const curv = 26 * (20 * 4 ** 3 / 12) * (15 * DEG) / (150 - 4 * 5);   // E·I·θ/(L_m − n·t)
+  const relC = Math.abs(ht.M_req / curv - 1);
+  check('t = 5: M_req = E·I·θ/(L_m − n_disc·t) (discs stiffen the module)', relC < 1e-12,
+    `M_req = ${ht.M_req.toFixed(4)}, E·I·θ/(L_m − n·t) = ${curv.toFixed(4)}`);
+  const sp = analyzeModule({ ...bb, L_m: 150, n_disc: 999, t: 0, mode: 'spool', theta: 30 * DEG });
+  const relW = Math.abs(sp.tau_req * sp.phi / (sp.M_req * 30 * DEG) - 1);
+  check('spool, n_disc = 999, θ = 30°: τ_req·φ ≈ M_req·θ', relW < 1e-4,
+    `τ_req·φ = ${(sp.tau_req * sp.phi).toFixed(4)}, M_req·θ = ${(sp.M_req * 30 * DEG).toFixed(4)} N·mm`);
+
+  const pass = results.filter(x => x.ok).length;
+  console.groupCollapsed(`%cSelf-tests: ${pass}/${results.length} passed`,
+    `color:${pass === results.length ? 'green' : 'red'};font-weight:bold`);
+  for (const x of results) console[x.ok ? 'log' : 'error'](`${x.ok ? 'PASS' : 'FAIL'}  ${x.name}  (${x.info})`);
+  console.groupEnd();
+  return { pass, total: results.length, results };
+}
+
+// =====================================================================
+//  DRAWING GEOMETRY: lays out shapes in world mm from the model results.
+//  No model equations here: k, g and α come from moduleGeometry().
+//  World frame: x tail-ward (screen right), y toward the fish's RIGHT
+//  side (screen up). Angles are CCW from +x, so θ > 0 turns the body
+//  CCW, i.e. toward the fish's right.
+// =====================================================================
+const V = {
+  add: (a, b) => [a[0] + b[0], a[1] + b[1]],
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1]],
+  mul: (a, s) => [a[0] * s, a[1] * s],
+  len: (a) => Math.hypot(a[0], a[1]),
+  dir: (psi) => [Math.cos(psi), Math.sin(psi)],    // tail-ward unit vector
+  nrm: (psi) => [-Math.sin(psi), Math.cos(psi)],   // unit vector to the fish's right
+  rot: (a, ang) => [a[0] * Math.cos(ang) - a[1] * Math.sin(ang), a[0] * Math.sin(ang) + a[1] * Math.cos(ang)],
+};
+// A frame is a backbone point p plus its tail-ward heading psi.
+const offset = (f, off) => V.add(f.p, V.mul(V.nrm(f.psi), off));  // off > 0: fish's right
+function straight(f, len) { return { p: V.add(f.p, V.mul(V.dir(f.psi), len)), psi: f.psi }; }
+function arc(f, len, turn) {
+  if (Math.abs(turn) < EPS_ANGLE) return straight(f, len);
+  const s = Math.sign(turn), R = len / Math.abs(turn);
+  const c = offset(f, s * R);                      // centre of this arc
+  const psi = f.psi + turn;
+  return { p: V.add(c, V.mul(V.nrm(psi), -s * R)), psi };
+}
+
+/**
+ * Lay out one module from frame f0 using the model's k, g and α.
+ * frames: sampled backbone. faces: every rigid face in order (head-side
+ * bulkhead face, both faces of each disc, tail-side face); the tendons are
+ * straight lines between the holes on consecutive faces. discs: [{a, b}].
+ */
+function layoutModule(f0, res, n_disc, t) {
+  const g = Math.max(res.g, 0), turn = res.side * res.alpha;
+  const per = Math.max(1, Math.ceil(240 / res.k));  // backbone samples per gap
+  const frames = [f0], faces = [f0], discs = [];
+  let f = f0;
+  for (let i = 0; i < res.k; i++) {
+    for (let j = 1; j <= per; j++) frames.push(arc(f, g * j / per, turn * j / per));
+    f = arc(f, g, turn);
+    faces.push(f);
+    if (i < n_disc) {
+      const a = f;
+      f = straight(f, t);
+      if (t > 0) { faces.push(f); frames.push(f); }
+      discs.push({ a, b: f });
+    }
+  }
+  return { frames, faces, discs, end: f };
+}
+
+/** Whole fish from the nose: head pod, then bulkhead + module for each module, a last bulkhead, tail.
+ *  Bulkhead i is on the head side of module i (its anchors) and bulkhead i+1 on its tail side (its servo). */
+function layoutFish(st, mods) {
+  const nose = { p: [0, 0], psi: 0 };
+  const head = { a: nose, b: straight(nose, st.L_head) };
+  const bulks = [], laid = [];
+  let f = head.b;
+  const bulkhead = () => { const a = f; f = straight(f, st.b); bulks.push({ a, b: f }); };
+  for (const res of mods) {
+    bulkhead();                                    // previous module's servo | this module's anchors
+    const m = layoutModule(f, res, st.n_disc, st.t); f = m.end;
+    laid.push(m);
+  }
+  bulkhead();                                      // last module | tail: last module's servo
+  const tail = { a: f, b: straight(f, st.L_tail) };
+  return { head, bulks, mods: laid, tail };
+}
+
+function blockPoly(a, b, h) { return [offset(a, h), offset(b, h), offset(b, -h), offset(a, -h)]; }
+function skinPoly(frames, h) { return frames.map(f => offset(f, h)).concat(frames.map(f => offset(f, -h)).reverse()); }
+function headPoly(len, W) {                        // dome nose + straight pod, nose at the origin
+  const h = W / 2, dome = Math.min(0.55 * W, len), pts = [];
+  for (let i = 0; i <= 24; i++) {
+    const u = -Math.PI / 2 + Math.PI * i / 24;
+    pts.push([dome - dome * Math.cos(u), h * Math.sin(u)]);
+  }
+  pts.push([len, h], [len, -h]);
+  return pts;
+}
+function tailPoly(seg, h) { return [offset(seg.a, h), offset(seg.b, 0.12 * h), offset(seg.b, -0.12 * h), offset(seg.a, -h)]; }
+function lineIntersect(p1, d1, p2, d2) {
+  const den = d1[0] * d2[1] - d1[1] * d2[0];
+  if (Math.abs(den) < 1e-12) return null;
+  const u = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / den;
+  return V.add(p1, V.mul(d1, u));
+}
+/** Role of a tendon on side sgn (+1 right, −1 left) for a module bending to `side`. */
+function tendonRole(side, sgn) { return side === 0 ? 'neutral' : sgn === side ? 'pull' : 'passive'; }
+
+// =====================================================================
+//  SVG + FORMAT HELPERS
+// =====================================================================
+const SVGNS = 'http://www.w3.org/2000/svg';
+function el(parent, tag, attrs = {}) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, typeof attrs[k] === 'number' ? +attrs[k].toFixed(2) : attrs[k]);
+  parent.appendChild(e);
+  return e;
+}
+function text(parent, [x, y], str, cls = '', attrs = {}) {
+  const e = el(parent, 'text', { x, y, class: cls, ...attrs });
+  e.textContent = str;
+  return e;
+}
+const MID = { 'text-anchor': 'middle', 'dominant-baseline': 'middle' };
+/** Label `off` mm from frame f along its normal, anchored so the text grows away from the body. */
+function edgeLabel(parent, view, f, off, str, cls) {
+  const n = V.mul(V.nrm(f.psi), Math.sign(off) || 1);       // world direction, y up
+  const anchor = n[0] > 0.3 ? 'start' : n[0] < -0.3 ? 'end' : 'middle';
+  const base = n[1] < -0.3 ? 'hanging' : n[1] > 0.3 ? 'auto' : 'middle';
+  return text(parent, view.pt(offset(f, off)), str, cls, { 'text-anchor': anchor, 'dominant-baseline': base });
+}
+function svgSize(svg) {
+  const r = svg.getBoundingClientRect();
+  return [Math.max(r.width, 240), Math.max(r.height, 160)];
+}
+function prepSvg(svg) {
+  const [w, h] = svgSize(svg);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.replaceChildren();
+  return [w, h];
+}
+function emptyBox() { return { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }; }
+function growBox(bb, pts) {
+  for (const [x, y] of pts) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    bb.x0 = Math.min(bb.x0, x); bb.x1 = Math.max(bb.x1, x);
+    bb.y0 = Math.min(bb.y0, y); bb.y1 = Math.max(bb.y1, y);
+  }
+  return bb;
+}
+/** Uniform-scale map from a world box (mm, y up) into w×h px (y down). */
+function makeView(bb, w, h, pad) {
+  const bw = Math.max(bb.x1 - bb.x0, 1e-9), bh = Math.max(bb.y1 - bb.y0, 1e-9);
+  const s = Math.min((w - 2 * pad) / bw, (h - 2 * pad) / bh);
+  const cx = (bb.x0 + bb.x1) / 2, cy = (bb.y0 + bb.y1) / 2;
+  return { s, w, h, pt: (p) => [w / 2 + (p[0] - cx) * s, h / 2 - (p[1] - cy) * s] };
+}
+function pathD(view, pts, close) {
+  let d = '';
+  pts.forEach((p, i) => { const [x, y] = view.pt(p); d += (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1); });
+  return close ? d + 'Z' : d;
+}
+function drawPath(parent, view, pts, cls, close = false) { return el(parent, 'path', { d: pathD(view, pts, close), class: cls }); }
+function dot(parent, view, p, r, cls) { const [x, y] = view.pt(p); return el(parent, 'circle', { cx: x, cy: y, r, class: cls }); }
+/** Arrow in screen px from a to b. */
+function arrow(parent, a, b) {
+  el(parent, 'line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: 'arrow' });
+  const ang = Math.atan2(b[1] - a[1], b[0] - a[0]), L = 10, H = 5;
+  const bx = b[0] - L * Math.cos(ang), by = b[1] - L * Math.sin(ang);
+  el(parent, 'path', { d: `M${b[0].toFixed(1)} ${b[1].toFixed(1)}L${(bx + H * Math.sin(ang)).toFixed(1)} ${(by - H * Math.cos(ang)).toFixed(1)}L${(bx - H * Math.sin(ang)).toFixed(1)} ${(by + H * Math.cos(ang)).toFixed(1)}Z`, class: 'arrowhead' });
+}
+function scaleBar(parent, view) {
+  const target = 110 / view.s, p10 = 10 ** Math.floor(Math.log10(target));
+  const len = [5, 2, 1].map(m => m * p10).find(v => v <= target) || p10;
+  const px = len * view.s, x = 12, y = view.h - 12;
+  el(parent, 'path', { d: `M${x} ${y - 5}V${y}H${(x + px).toFixed(1)}V${y - 5}`, class: 'scalebar' });
+  text(parent, [x + px / 2, y - 9], `${len} mm`, 'small', { 'text-anchor': 'middle' });
+}
+function fmt(v, n = 2) {
+  if (v === Infinity) return '∞';
+  if (v === -Infinity) return '−∞';
+  if (!Number.isFinite(v)) return '—';
+  return (Math.abs(v) < 0.5 * 10 ** -n ? 0 : v).toFixed(n).replace('-', '−');
+}
+function fmtSig(v, sig = 3) {                      // significant figures, for small numbers like slack
+  if (!Number.isFinite(v) || v === 0) return Number.isFinite(v) ? '0' : fmt(v);
+  if (Math.abs(v) >= 100) return fmt(v, 1);
+  return String(Number(v.toPrecision(sig))).replace('-', '−');
+}
+
+// =====================================================================
+//  DRAWING: whole fish, top view, to scale (head fixed, pointing left)
+// =====================================================================
+function moduleFlags(m, out) {
+  const f = [];
+  if (!m.discsFit) f.push('discs don’t fit (n_disc·t ≥ L_m)');
+  if (m.rhoBelowD) f.push('ρ < d: inner chord negative');
+  if (m.unreachable) f.push('unreachable: ΔL_pull > r');
+  if (m.pastLimit) f.push('φ past servo limit');
+  if (m.tooWeak) f.push('servo too weak: τ_req > τ');
+  if (out.dPastEdge) f.push('d past disc edge');
+  return f;
+}
+
+function drawFish(svg, out, st) {
+  const [w, h] = prepSvg(svg);
+  const L = layoutFish(st, out.mods), h2 = st.W / 2;
+  const head = headPoly(st.L_head, st.W), tail = tailPoly(L.tail, h2);
+  const skins = L.mods.map(m => skinPoly(m.frames, h2));
+  const bulks = L.bulks.map(bk => blockPoly(bk.a, bk.b, h2));
+
+  // Framing: the fish itself, padded to a minimum box sized from the straight fish, so the
+  // scale stays put for moderate bends (the drawing only re-centres vertically).
+  const n = L.mods.length;
+  const S = st.L_head + (n + 1) * st.b + n * st.L_m + st.L_tail;
+  const bb = emptyBox();
+  [head, tail, ...skins, ...bulks].forEach(p => growBox(bb, p));
+  const half = Math.max(0.16 * S, 0.8 * st.W), cy = (bb.y0 + bb.y1) / 2;
+  growBox(bb, [[0, cy - half], [S, cy + half]]);
+  const view = makeView(bb, w, h, 24);
+
+  skins.forEach((pts, i) => {
+    const e = drawPath(svg, view, pts, 'skin' + (st.closeup === i ? ' selected' : ''), true);
+    e.addEventListener('click', () => selectModule(i));
+    el(e, 'title').textContent = `Module ${i + 1}: click for the close-up`;
+  });
+  drawPath(svg, view, head, 'head', true);
+  drawPath(svg, view, tail, 'tailfin', true);
+  bulks.forEach(pts => drawPath(svg, view, pts, 'bulkhead', true));
+  L.mods.forEach(m => m.discs.forEach(dk => drawPath(svg, view, blockPoly(dk.a, dk.b, h2), 'disc', true)));
+
+  // Centre line through the rigid parts; backbone (neutral axis) through the modules.
+  const mid = [L.head.a.p, ...L.mods.flatMap(m => m.frames.map(f => f.p)), L.tail.b.p];
+  drawPath(svg, view, mid, 'midline');
+  L.mods.forEach(m => drawPath(svg, view, m.frames.map(f => f.p), 'backbone'));
+
+  // Tendons: straight chords between disc holes at ±d; anchors on the head-side bulkhead.
+  L.mods.forEach((m, i) => {
+    for (const sgn of [1, -1]) {
+      drawPath(svg, view, m.faces.map(f => offset(f, sgn * st.d)), 'tendon ' + tendonRole(out.mods[i].side, sgn));
+      dot(svg, view, offset(m.faces[0], sgn * st.d), 2.5, 'anchor');
+    }
+  });
+  // Servos sit on each module's tail-side bulkhead (every bulkhead except the first).
+  L.bulks.slice(1).forEach(bk => dot(svg, view, V.mul(V.add(bk.a.p, bk.b.p), 0.5), 4.5, 'servo'));
+
+  // Labels
+  const gap = 16 / view.s;                         // 16 px in mm
+  L.mods.forEach((m, i) => {
+    const res = out.mods[i], f = m.frames[Math.floor(m.frames.length / 2)];
+    const sgn = res.side > 0 ? -1 : 1;             // put the label on the convex side
+    const bad = moduleFlags(res, out).length > 0;
+    edgeLabel(svg, view, f, sgn * (Math.max(h2, st.d) + 8 / view.s),
+      `module ${i + 1} · θ${i + 1} = ${fmt(res.theta / DEG, 1)}°${bad ? ' ⚠' : ''}`, 'lbl' + (bad ? ' bad' : ''));
+  });
+  const hx = st.L_head / 2;
+  text(svg, view.pt([hx, 0]), 'head', 'small', MID);
+  text(svg, view.pt([hx, h2 + gap]), 'fish’s right', 'small', MID);
+  text(svg, view.pt([hx, -h2 - gap]), 'fish’s left', 'small', MID);
+  text(svg, view.pt(V.mul(V.add(L.tail.a.p, L.tail.b.p), 0.5)), 'tail', 'small', MID);
+  scaleBar(svg, view);
+}
+
+// =====================================================================
+//  DRAWING: module close-up (module in its own frame, head-side face fixed)
+// =====================================================================
+function drawCloseup(svg, out, st) {
+  const [w, h] = prepSvg(svg);
+  const i = st.closeup, res = out.mods[i], h2 = st.W / 2, d = st.d, reach = Math.max(h2, d);
+  const f0 = { p: [0, 0], psi: 0 };
+  const m = layoutModule(f0, res, st.n_disc, st.t);
+  const bHead = blockPoly(straight(f0, -st.b), f0, h2);
+  const bTail = blockPoly(m.end, straight(m.end, st.b), h2);
+  const skin = skinPoly(m.frames, h2);
+  const modBox = growBox(emptyBox(), [...skin, ...bHead, ...bTail,
+    ...m.faces.map(f => offset(f, d)), ...m.faces.map(f => offset(f, -d))]);
+  const pad = 46;
+
+  // Centre of curvature = where the two end plates meet (sketch 1). Exact arc centre when t = 0.
+  const C = res.side ? lineIntersect(f0.p, V.nrm(f0.psi), m.end.p, V.nrm(m.end.psi)) : null;
+  let view = makeView(modBox, w, h, pad), centreOn = false;
+  if (C) {                                         // show the centre if that doesn't shrink the module too much
+    const v2 = makeView(growBox({ ...modBox }, [C]), w, h, pad);
+    if (v2.s >= 0.45 * view.s) { view = v2; centreOn = true; }
+  }
+  const px = 1 / view.s;                           // 1 screen px in mm
+
+  // End plates extended toward the centre (dashed), from the convex edge of each plate.
+  if (C) {
+    const sc = view.pt(C), cap = 3 * (w + h);
+    for (const f of [f0, m.end]) {
+      const a = view.pt(offset(f, -res.side * reach));
+      let dx = sc[0] - a[0], dy = sc[1] - a[1];
+      const L = Math.hypot(dx, dy);
+      if (L > cap) { dx *= cap / L; dy *= cap / L; }
+      el(svg, 'line', { x1: a[0], y1: a[1], x2: a[0] + dx, y2: a[1] + dy, class: 'guide' });
+    }
+  }
+
+  drawPath(svg, view, skin, 'skin', true);
+  drawPath(svg, view, bHead, 'bulkhead', true);
+  drawPath(svg, view, bTail, 'bulkhead', true);
+  m.discs.forEach(dk => drawPath(svg, view, blockPoly(dk.a, dk.b, h2), 'disc', true));
+  drawPath(svg, view, m.frames.map(f => f.p), 'backbone');
+
+  // Chord between the backbone ends (the straight line between the end plates in sketch 1).
+  if (C) {
+    drawPath(svg, view, [f0.p, m.end.p], 'chord');
+    const midC = V.mul(V.add(f0.p, m.end.p), 0.5), toC = V.sub(C, midC);
+    const lp = V.add(midC, V.mul(toC, 12 * px / V.len(toC)));
+    text(svg, view.pt(lp), `chord ${fmt(V.len(V.sub(m.end.p, f0.p)), 1)} mm`, 'small', MID);
+  }
+
+  // Tendons with length labels (outside the skin, on each tendon's side).
+  const mf = m.frames[Math.floor(m.frames.length / 2)];
+  for (const sgn of [1, -1]) {
+    const role = tendonRole(res.side, sgn), name = sgn > 0 ? 'right' : 'left';
+    drawPath(svg, view, m.faces.map(f => offset(f, sgn * d)), 'tendon ' + role);
+    dot(svg, view, offset(f0, sgn * d), 3, 'anchor');
+    dot(svg, view, offset(m.end, sgn * d), 2.5, 'hole');
+    const label = role === 'neutral' ? `${name} tendon = ${fmt(res.L_in, 2)} mm`
+      : role === 'pull' ? `L_in (${name}) = ${fmt(res.L_in, 2)} mm · pull ${fmt(res.dL_pull, 2)} mm`
+      : `L_out (${name}) = ${fmt(res.L_out, 2)} mm · slack ${fmtSig(res.slack)} mm`;
+    edgeLabel(svg, view, mf, sgn * (reach + 8 * px), label, 'lbl ' + role);
+  }
+  const lsg = res.side > 0 ? -1 : 1;               // bulkhead labels on the convex side
+  edgeLabel(svg, view, straight(f0, -st.b / 2), lsg * (reach + 6 * px), 'anchors', 'small');
+  edgeLabel(svg, view, straight(m.end, st.b / 2), lsg * (reach + 6 * px), 'servo', 'small');
+
+  if (C && centreOn) {
+    const c = view.pt(C), R = V.len(V.sub(f0.p, C));
+    el(svg, 'path', { d: `M${(c[0] - 6).toFixed(1)} ${c[1].toFixed(1)}h12M${c[0].toFixed(1)} ${(c[1] - 6).toFixed(1)}v12`, class: 'cc' });
+    const a0 = Math.atan2(f0.p[1] - C[1], f0.p[0] - C[0]);
+    let da = Math.atan2(m.end.p[1] - C[1], m.end.p[0] - C[0]) - a0;
+    da = Math.atan2(Math.sin(da), Math.cos(da));
+    const rr = 34 * px, pts = [];
+    for (let k = 0; k <= 32; k++) { const a = a0 + da * k / 32; pts.push(V.add(C, [rr * Math.cos(a), rr * Math.sin(a)])); }
+    drawPath(svg, view, pts, 'arc');
+    const am = a0 + da / 2, rl = rr + 16 * px;
+    text(svg, view.pt(V.add(C, [rl * Math.cos(am), rl * Math.sin(am)])), `θ = ${fmt(Math.abs(res.theta) / DEG, 1)}°`, 'lbl', MID);
+    const away = V.sub(C, mf.p);                   // label beyond the centre, away from the module
+    edgeLabel(svg, view, { p: C, psi: Math.atan2(-away[0], away[1]) }, 12 * px, `centre of curvature · R = ${fmt(R, 1)} mm`, 'small');
+  } else if (C) {                                  // off-canvas: arrow at the edge toward the centre
+    const R = V.len(V.sub(f0.p, C)), from = view.pt(mf.p), to = view.pt(C);
+    let dx = to[0] - from[0], dy = to[1] - from[1];
+    const n = Math.hypot(dx, dy); dx /= n; dy /= n;
+    const e = 12;
+    const tx = dx > 0 ? (w - e - from[0]) / dx : dx < 0 ? (e - from[0]) / dx : Infinity;
+    const ty = dy > 0 ? (h - e - from[1]) / dy : dy < 0 ? (e - from[1]) / dy : Infinity;
+    const tEdge = Math.min(tx, ty), tip = [from[0] + dx * tEdge, from[1] + dy * tEdge];
+    const tail = [tip[0] - dx * 32, tip[1] - dy * 32];
+    arrow(svg, tail, tip);
+    const lx = tip[0] + (tip[0] > w - 200 ? -10 : 10), anchor = tip[0] > w - 200 ? 'end' : 'start';
+    const ly = (tail[1] + tip[1]) / 2;
+    text(svg, [lx, ly - 7], 'centre of curvature (off-canvas)', 'small', { 'text-anchor': anchor, 'dominant-baseline': 'middle' });
+    text(svg, [lx, ly + 7], `R = ${fmt(R, 1)} mm`, 'small', { 'text-anchor': anchor, 'dominant-baseline': 'middle' });
+  } else {
+    text(svg, [w / 2, h - 14], 'straight: centre of curvature at infinity', 'small', { 'text-anchor': 'middle' });
+  }
+
+  const dirTxt = res.side > 0 ? 'bends right' : res.side < 0 ? 'bends left' : 'straight';
+  text(svg, [12, 18], `Module ${i + 1} · θ${i + 1} = ${fmt(res.theta / DEG, 1)}° · ${dirTxt}`, 'title');
+  scaleBar(svg, view);
+}
+
+// =====================================================================
+//  DRAWING: servo horn / spool inset, top view (same orientation as the fish)
+// =====================================================================
+function drawHorn(svg, out, st) {
+  const [w, h] = prepSvg(svg);
+  const res = out.mods[st.closeup], r = st.r, d = st.d, spool = st.mode === 'spool';
+  const Rm = Math.max(r, d, 1), G = 1.35 * Rm, xIn = -G - 0.7 * Rm;  // G: guide holes in the bulkhead
+  const v0 = makeView(growBox(emptyBox(), [[xIn, -1.25 * Rm], [1.15 * Rm, 1.25 * Rm]]), w, h - 92, 22);
+  const view = { ...v0, h, pt: (p) => { const q = v0.pt(p); return [q[0], q[1] + 42]; } };  // leave room for text
+  const bad = res.unreachable || res.pastLimit;
+  const phi = res.unreachable ? Math.PI / 2 : (Number.isFinite(res.phi) ? res.phi : 0);
+  const beta = -res.side * phi;                    // seen from above, clockwise pulls the right tendon
+
+  text(svg, [10, 18], spool ? 'Spool · top view' : 'Horn · top view', 'title');
+  text(svg, [10, 34], `module ${st.closeup + 1} · head ← · shaft at the dot`, 'small');
+
+  // Tail-side bulkhead with the tendon guide holes at ±d.
+  const bt = 0.06 * Rm;
+  drawPath(svg, view, [[-G - bt, -1.2 * Rm], [-G + bt, -1.2 * Rm], [-G + bt, 1.2 * Rm], [-G - bt, 1.2 * Rm]], 'bulkhead', true);
+
+  // Where each tendon meets the horn (rotated hole) or leaves the spool (tangent point).
+  const attach = (sgn) => {
+    if (!spool) return V.rot([0, sgn * r], beta);
+    const P = [-G, sgn * d], D = V.len(P), base = Math.atan2(P[1], P[0]), off = Math.acos(Math.min(1, r / D));
+    const t1 = [r * Math.cos(base + off), r * Math.sin(base + off)];
+    const t2 = [r * Math.cos(base - off), r * Math.sin(base - off)];
+    return sgn * t1[1] > sgn * t2[1] ? t1 : t2;
+  };
+
+  if (spool) {
+    const c = view.pt([0, 0]);
+    el(svg, 'circle', { cx: c[0], cy: c[1], r: r * view.s, class: 'spool' + (bad ? ' bad' : '') });
+    drawPath(svg, view, [[0, 0], [0, r]], 'ghost');
+    drawPath(svg, view, [[0, 0], V.rot([0, r], beta)], 'horn marker' + (bad ? ' bad' : ''));
+  } else {
+    drawPath(svg, view, [[0, -r], [0, r]], 'ghost');
+    drawPath(svg, view, [V.rot([0, -r], beta), V.rot([0, r], beta)], 'horn' + (bad ? ' bad' : ''));
+  }
+  for (const sgn of [1, -1]) {
+    const role = tendonRole(res.side, sgn);
+    drawPath(svg, view, [[xIn, sgn * d], [-G, sgn * d], attach(sgn)], 'tendon ' + role);
+    dot(svg, view, [-G, sgn * d], 2.5, 'hole');
+    if (!spool) dot(svg, view, V.rot([0, sgn * r], beta), 3.2, 'hole');
+    const lp = view.pt([xIn, sgn * d]);
+    text(svg, [lp[0], lp[1] - sgn * 9], sgn > 0 ? 'right' : 'left', 'small', { 'dominant-baseline': 'middle' });
+  }
+  dot(svg, view, [0, 0], 4, 'servo');
+
+  if (res.side) {                                  // φ arc from the neutral position
+    const a0 = res.side * Math.PI / 2, rr = Math.max(0.55 * r, 16 / view.s), pts = [];
+    for (let k = 0; k <= 30; k++) { const a = a0 + beta * k / 30; pts.push([rr * Math.cos(a), rr * Math.sin(a)]); }
+    drawPath(svg, view, pts, 'arc' + (bad ? ' bad' : ''));
+    const am = a0 + beta / 2, rl = rr + 24 / view.s;
+    const phiTxt = res.unreachable ? 'φ > 90°' : `φ = ${fmt(res.phiSigned / DEG, 1)}°`;
+    text(svg, view.pt([rl * Math.cos(am), rl * Math.sin(am)]), phiTxt, 'lbl' + (bad ? ' bad' : ''), MID);
+  }
+
+  const lines = [];
+  if (res.unreachable) lines.push([`unreachable: ΔL_pull ${fmt(res.dL_pull, 2)} > r = ${fmt(r, 1)} mm`, 'bad']);
+  else if (res.side) {
+    lines.push([`pull = ${spool ? 'r·φ' : 'r·sin φ'} = ${fmt(res.dL_pull, 2)} mm`, 'lbl']);
+    if (res.pastLimit) lines.push([`φ is past the ±${fmt(st.limit, 0)}° travel limit`, 'bad']);
+  } else lines.push(['straight: φ = 0', 'lbl']);
+  if (res.side) lines.push([`slack on passive tendon: ${fmtSig(res.slack)} mm`, 'small']);
+  lines.forEach(([s, cls], k) => text(svg, [10, h - 10 - 16 * (lines.length - 1 - k)], s, cls));
+}
+
+// =====================================================================
+//  OUTPUT TABLES (one row per entry; add rows here for new outputs)
+// =====================================================================
+const geoBad = m => !m.discsFit || m.rhoBelowD;
+const actBad = m => !m.discsFit || m.unreachable || m.pastLimit;
+const weakBad = m => actBad(m) || m.tooWeak;
+function vsBase(m, b, key) {
+  if (!b) return '—';
+  if (actBad(b) || !Number.isFinite(b[key])) return '— (base unreachable)';
+  return fmt(relativeToBase(m, b, key), 2) + '×';
+}
+// [label, unit, value(module, baseModule), red-when(module)]
+const ROWS = [
+  ['Bend θ', '°', m => fmt(m.theta / DEG, 1)],
+  ['Pulled tendon', '', m => m.side > 0 ? 'right' : m.side < 0 ? 'left' : '— (straight)'],
+  ['L_in · inner tendon', 'mm', m => fmt(m.L_in, 2), geoBad],
+  ['L_out · outer tendon', 'mm', m => fmt(m.L_out, 2), geoBad],
+  ['ΔL_pull · pull needed', 'mm', m => fmt(m.dL_pull, 2), geoBad],
+  ['ΔL_out · let-out needed', 'mm', m => fmt(m.dL_out, 2), geoBad],
+  ['Slack on passive tendon', 'mm', m => fmtSig(m.slack), geoBad],
+  ['Servo angle φ', '°', m => m.unreachable ? 'unreachable' : fmt(m.phiSigned / DEG, 1) + (m.pastLimit ? ' (past limit)' : ''), actBad],
+  ['Moment to hold θ · M_req', 'N·m', m => fmtSig(m.M_req * NMM_TO_NM), geoBad],
+  ['Tension needed · T_req', 'N', m => fmtSig(m.T_req), geoBad],
+  ['Servo torque needed · τ_req', 'kg·cm', m => fmtSig(m.tau_req / KGCM_TO_NMM), weakBad],
+  ['Servo torque needed · τ_req', 'N·m', m => fmtSig(m.tau_req * NMM_TO_NM), weakBad],
+  ['Torque margin τ/τ_req', '×', m => fmtSig(m.margin), weakBad],
+  ['Max tension at full τ · T', 'N', m => fmt(m.T, 1), actBad],
+  ['Max moment at full τ · M', 'N·m', m => fmt(m.M * NMM_TO_NM, 3), actBad],
+  ['Max moment at full τ · M', 'kg·cm', m => fmt(m.M / KGCM_TO_NMM, 2), actBad],
+  ['Force ratio M/τ', '', m => fmt(m.forceRatio, 3), actBad],
+  ['Motion ratio θ/φ', '°/°', m => fmt(m.motionRatio, 3) + (m.motionRatioIsLimit ? ' (limit r/d)' : ''), actBad],
+  ['Force ratio vs base', '', (m, b) => vsBase(m, b, 'forceRatio'), actBad],
+  ['Motion ratio vs base', '', (m, b) => vsBase(m, b, 'motionRatio'), actBad],
+];
+const INTER_ROWS = [
+  ['k = n_disc + 1 · flexible gaps', '', m => String(m.k)],
+  ['g · gap length', 'mm', m => fmt(m.g, 3)],
+  ['α = |θ|/k · bend per gap', '°', m => fmt(m.alpha / DEG, 4)],
+  ['ρ = g/α · gap radius', 'mm', m => fmt(m.rho, 2)],
+  ['c_in · inner chord per gap', 'mm', m => fmt(m.c_in, 4)],
+  ['c_out · outer chord per gap', 'mm', m => fmt(m.c_out, 4)],
+  ['α/g · backbone curvature', '1/mm', m => fmtSig(m.alpha / m.g, 4)],
+  ['I = H·t_b³/12 · backbone', 'mm⁴', m => fmtSig(m.I, 4)],
+  ['M_req = E·I·α/g', 'N·mm', m => fmtSig(m.M_req, 4)],
+];
+function tableHtml(rows, out, withStatus) {
+  let html = '<tr><th>Quantity</th>' + out.mods.map((_, i) => `<th>Module ${i + 1}</th>`).join('') + '<th>Unit</th></tr>';
+  if (withStatus) {
+    html += '<tr><td>Status</td>' + out.mods.map(m => {
+      const f = moduleFlags(m, out);
+      return f.length ? `<td class="status bad">${f.join('<br>')}</td>` : '<td class="status ok">OK</td>';
+    }).join('') + '<td></td></tr>';
+  }
+  for (const [q, u, val, bad] of rows) {
+    html += `<tr><td>${q}</td>` + out.mods.map((m, i) => {
+      const b = out.base ? out.base[i] : null;
+      return `<td${bad && bad(m) ? ' class="bad"' : ''}>${val(m, b)}</td>`;
+    }).join('') + `<td class="unit">${u}</td></tr>`;
+  }
+  return html;
+}
+function fillTables(out) {
+  document.getElementById('out').innerHTML = tableHtml(ROWS, out, true);
+  document.getElementById('inter').innerHTML = tableHtml(INTER_ROWS, out, false);
+}
+
+// =====================================================================
+//  UI: state, controls, render
+// =====================================================================
+const THETA_KEYS = ['theta1', 'theta2', 'theta3'];   // one bend angle per module, head → tail
+const state = {
+  theta1: 15, theta2: 15, theta3: 15,                // deg
+  L_m: 150, n_disc: 4, t: 0,                         // mm
+  E: 26, H: 20, t_b: 4,                              // MPa, mm, mm: TPU backbone placeholders
+  d: 38.2, r: 20, tau: 20, limit: 90, mode: 'horn',  // mm, mm, kg·cm, ±deg
+  L_head: 150, L_tail: 120, W: 90, b: 10,            // drawing only (mm)
+  base: null,                                        // stored design {d, r, mode}; compared live
+  closeup: 0,                                        // module shown in the close-up
+};
+const CONTROLS = [
+  { group: 'bend', key: 'theta1', label: 'θ1 · module 1 (− = left)', unit: '°', min: -90, max: 90, step: 0.5 },
+  { group: 'bend', key: 'theta2', label: 'θ2 · module 2 (− = left)', unit: '°', min: -90, max: 90, step: 0.5 },
+  { group: 'bend', key: 'theta3', label: 'θ3 · module 3 (− = left)', unit: '°', min: -90, max: 90, step: 0.5 },
+  { group: 'body', key: 'L_m', label: 'L_m · module length', unit: 'mm', min: 20, max: 400, step: 1 },
+  { group: 'body', key: 'n_disc', label: 'n_disc · discs per module', unit: '', min: 0, max: 20, step: 1, int: true },
+  { group: 'body', key: 't', label: 't · disc thickness', unit: 'mm', min: 0, max: 20, step: 0.1 },
+  { group: 'body', key: 'E', label: 'E · backbone modulus', unit: 'MPa', min: 1, max: 200, step: 1 },
+  { group: 'body', key: 'H', label: 'H · backbone height', unit: 'mm', min: 1, max: 100, step: 0.5 },
+  { group: 'body', key: 't_b', label: 't_b · backbone thickness', unit: 'mm', min: 0.2, max: 30, step: 0.1 },
+  { group: 'act', key: 'd', label: 'd · tendon offset from backbone', unit: 'mm', min: 0, max: () => state.W / 2, step: 0.1 },
+  { group: 'act', key: 'r', label: 'r · horn hole / spool radius', unit: 'mm', min: 2, max: 40, step: 0.5 },
+  { group: 'act', key: 'tau', label: 'τ · servo torque', unit: 'kg·cm', min: 1, max: 60, step: 0.5 },
+  { group: 'act', key: 'limit', label: 'Servo travel limit ±', unit: '°', min: 10, max: 180, step: 1 },
+  { group: 'draw', key: 'L_head', label: 'L_head · head pod', unit: 'mm', min: 0, max: 400, step: 1 },
+  { group: 'draw', key: 'L_tail', label: 'L_tail · tail fin', unit: 'mm', min: 0, max: 400, step: 1 },
+  { group: 'draw', key: 'W', label: 'Body width (disc diameter)', unit: 'mm', min: 20, max: 200, step: 1 },
+  { group: 'draw', key: 'b', label: 'Bulkhead thickness', unit: 'mm', min: 0, max: 60, step: 1 },
+];
+const ctrlMax = c => typeof c.max === 'function' ? c.max() : c.max;
+function controlNote(c) {                          // [text, isProblem]
+  if (c.key === 'tau') return [`= ${fmt(state.tau * KGCM_TO_NMM * NMM_TO_NM, 3)} N·m`, false];
+  if (c.key === 'E') return ['TPU, typical: 85A ≈ 12 · 95A ≈ 26 MPa', false];
+  if (c.key === 't_b') return [`bending in the top view; E·I = ${fmtSig(state.E * state.H * state.t_b ** 3 / 12)} N·mm²`, false];
+  if (c.key === 'd') {
+    const edge = state.W / 2;
+    return state.d > edge ? [`past the disc edge (W/2 = ${fmt(edge, 1)} mm)`, true] : [`disc edge at W/2 = ${fmt(edge, 1)} mm`, false];
+  }
+  if (c.key === 't' && state.n_disc * state.t >= state.L_m) return ['discs don’t fit: n_disc·t ≥ L_m', true];
+  if (state[c.key] > ctrlMax(c) || state[c.key] < c.min) return ['typed value is beyond the slider range', false];
+  return ['', false];
+}
+function buildControls() {
+  for (const c of CONTROLS) {
+    const box = document.createElement('div');
+    box.className = 'ctrl';
+    box.innerHTML = `<label><span>${c.label}</span><span class="unit">${c.unit}</span></label>` +
+      '<input type="range"><input type="number"><div class="note"></div>';
+    const [range, num] = box.querySelectorAll('input');
+    range.min = c.min; range.step = c.step; num.step = c.step;
+    range.setAttribute('aria-label', c.label); num.setAttribute('aria-label', c.label);
+    range.addEventListener('input', () => setValue(c, parseFloat(range.value), true));
+    num.addEventListener('input', () => { const v = parseFloat(num.value); if (Number.isFinite(v)) setValue(c, v, false); });
+    num.addEventListener('change', () => syncControls());
+    Object.assign(c, { box, range, num, note: box.querySelector('.note') });
+    document.getElementById('ctrl-' + c.group).appendChild(box);
+  }
+}
+function setValue(c, v, fromRange) {
+  if (c.int) v = Math.round(v);
+  if (c.min >= 0) v = Math.max(0, v);              // lengths, counts and torque can't go negative
+  state[c.key] = v;
+  syncControls(fromRange ? null : c);              // don't rewrite a box while it's being typed in
+  render();
+}
+function syncControls(typing = null) {
+  for (const c of CONTROLS) {
+    const max = ctrlMax(c);
+    c.range.max = max;
+    c.range.value = Math.min(Math.max(state[c.key], c.min), max);
+    if (c !== typing) c.num.value = +state[c.key].toFixed(4);
+    const [note, bad] = controlNote(c);
+    c.note.textContent = note;
+    c.box.classList.toggle('bad', bad);
+  }
+}
+function syncToggles() {
+  document.querySelectorAll('#mode-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === state.mode));
+  document.querySelectorAll('#mod-seg button').forEach(b => b.classList.toggle('on', +b.dataset.mod === state.closeup));
+  const info = document.getElementById('base-info');
+  if (state.base) {
+    info.innerHTML = `Base design: d = ${fmt(state.base.d, 1)} mm, r = ${fmt(state.base.r, 1)} mm, ${state.base.mode}. ` +
+      'Recomputed live at the current θ and body inputs. <button type="button" class="link" id="clear-base">Clear</button>';
+    document.getElementById('clear-base').onclick = () => { state.base = null; render(); };
+  } else {
+    info.textContent = 'No base case yet: the “vs base” rows show —.';
+  }
+}
+function selectModule(i) { state.closeup = i; render(); }
+
+/** UI state (deg, kg·cm) → model inputs (rad, N·mm) for one module and design. */
+function modelInputs(st, thetaDeg, design) {
+  return { L_m: st.L_m, n_disc: st.n_disc, t: st.t, E: st.E, H: st.H, t_b: st.t_b,
+           d: design.d, r: design.r, mode: design.mode,
+           tau: st.tau * KGCM_TO_NMM, limit: st.limit * DEG, theta: thetaDeg * DEG };
+}
+function compute(st) {
+  const design = { d: st.d, r: st.r, mode: st.mode }, thetas = THETA_KEYS.map(k => st[k]);
+  return {
+    mods: thetas.map(th => analyzeModule(modelInputs(st, th, design))),
+    base: st.base ? thetas.map(th => analyzeModule(modelInputs(st, th, st.base))) : null,
+    dPastEdge: st.d > st.W / 2,
+  };
+}
+function render() {
+  const out = compute(state);
+  syncToggles();
+  drawFish(document.getElementById('fish'), out, state);
+  drawCloseup(document.getElementById('closeup'), out, state);
+  drawHorn(document.getElementById('horn'), out, state);
+  fillTables(out);
+}
+
+// --- Not yet: traveling-wave animation ----------------------------------
+// Drive θ1…θ3 from time and redraw, each module lagging the one ahead of it, e.g.
+//   function wave(ms) {
+//     const t = ms / 1000;
+//     THETA_KEYS.forEach((k, i) => { state[k] = A * Math.sin(2 * Math.PI * f * t - i * lag); });
+//     syncControls(); render(); requestAnimationFrame(wave);
+//   }
+
+// --- Startup ------------------------------------------------------------
+buildControls();
+syncControls();
+document.querySelectorAll('#mode-seg button').forEach(b => { b.onclick = () => { state.mode = b.dataset.mode; render(); }; });
+document.querySelectorAll('#mod-seg button').forEach(b => { b.onclick = () => selectModule(+b.dataset.mod); });
+document.getElementById('set-base').onclick = () => { state.base = { d: state.d, r: state.r, mode: state.mode }; render(); };
+const selfTest = runSelfTests();
+const foot = document.getElementById('selftest');
+foot.textContent = `Self-tests: ${selfTest.pass}/${selfTest.total} passed (details in the browser console).`;
+foot.classList.toggle('bad', selfTest.pass !== selfTest.total);
+render();
+let resizeQueued = false;
+window.addEventListener('resize', () => {
+  if (resizeQueued) return;
+  resizeQueued = true;
+  requestAnimationFrame(() => { resizeQueued = false; render(); });
+});
+</script>
+</body>
+</html>

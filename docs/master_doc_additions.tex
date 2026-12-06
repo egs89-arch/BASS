@@ -1,0 +1,261 @@
+% =====================================================================
+% Additions for BASS_Master_Documentation (Version 1.0, Dec 4 2026)
+% Paste each block into the master .tex where its header says.
+% Only standard LaTeX is used (tabular with p{} columns, verbatim).
+% Lines marked "% CONFIRM" describe hardware status: check before submitting.
+% =====================================================================
+
+
+% ---------------------------------------------------------------------
+% BLOCK 1: REPLACE the body of "4.1 Software Design and Setup"
+% ---------------------------------------------------------------------
+\subsection{Software Design and Setup}
+A setup script, \texttt{setup.sh}, prepares a fresh SD card in one step. It installs all dependencies,
+configures the camera for the current version of Raspberry Pi OS, enables the I\textsuperscript{2}C and serial
+interfaces, and creates three services. On boot, the Pi automatically starts the BASS application
+(\texttt{bass}) and the camera video server (\texttt{mediamtx}); a third service (\texttt{cam-record}) runs only
+while a recording is in progress. The application reads the sensors and updates the servos about 40 times per
+second, and serves a web GUI on port 5051.
+
+Version 2.0 of the software moves the whole run procedure into the web GUI, so that a normal run needs only a
+browser and no SSH session. A \textit{Pre-flight Setup} panel at the top of the page guides the operator through
+five steps in order: a system check of every board, the camera and the free disk space; centering and aligning
+the servos; taring the bend sensors; starting the camera recording; and starting the swimming gait. A
+\textit{STOP (Safe)} button, available at every step, turns off and centers all servos and stops recording.
+The panel also has buttons to restart the camera or the application, reboot or shut down the Pi, and view the
+logs of each service. These buttons run only a fixed list of commands, which the setup script allows through
+\texttt{/etc/sudoers.d/bass}; nothing typed in the browser reaches a command line. Appendix E describes how to
+use the GUI.
+
+Drivers for all three sensors have been written. If any device is missing or disconnected, including the servo
+driver, the rest of the system keeps running and the device is retried every 5\,s. Only the servo driver is
+required to start swimming; every other check produces a warning rather than blocking the run.
+
+Before being applied, the software was tested against simulated hardware (BMI270, ADS1115, PCA9685, INA219 and the
+SEN0598 on a simulated serial port). Four test scripts with a total of 87 automated checks cover the sensor readings,
+missing and disconnected devices, corrupted serial data, the servo loop, the pre-flight panel and the system
+buttons. All checks pass. The tests run on any PC and are included in the repository under \texttt{tests/}.
+
+The code is currently in a private copy of the repository (\texttt{github.com/egs89-arch/BASS}, branch
+\texttt{zero2w-sensors}) and has not yet been merged into the team repository.
+
+
+% ---------------------------------------------------------------------
+% BLOCK 2: REPLACE "4.2 Current Progress"
+% The first list is new (software). The hardware paragraphs below it are
+% copied from Version 1.0 unchanged: update them to the current bench state.
+% ---------------------------------------------------------------------
+\subsection{Current Progress}
+The following software functions have been completed and verified in simulation:
+\begin{itemize}
+    \item Pi setup from a single script (nine steps), with the web app and camera services starting at boot.
+    \item The web GUI pre-flight sequence, \textit{STOP (Safe)} button, system buttons and log viewer.
+    \item Sensor drivers for the BMI270 IMU, the flex sensors (through the ADS1115) and the SEN0598 ultrasonic sensor,
+          with live panels in the web GUI.
+    \item Continued sensor and battery readings while the servo driver is missing, with automatic reconnection.
+    \item Error reporting in the GUI when a recording fails to start.
+\end{itemize}
+
+The following functions have been validated on hardware:   % CONFIRM: add anything validated since Version 1.0
+\begin{itemize}
+    \item Pi setup from a single script, with the web app and camera services starting at boot.
+    \item Detection of the PCA9685 servo driver over I\textsuperscript{2}C.
+    \item Servo actuation, with a sweep test driving a DC5535 servo through the PCA9685.
+    \item The Pi's serial port for the ultrasonic sensor.
+\end{itemize}
+
+% CONFIRM: the two paragraphs below are from Version 1.0
+Servo control from the web GUI and the camera feed are implemented but not yet confirmed on hardware. The IMU and
+flex sensors have been tested only in simulation and will be wired after the first demonstration video.
+The pre-flight panel and system buttons have likewise been tested only in simulation.
+
+At this stage, the software for the Pi platform is complete for Version 1, and the servo control is working on
+hardware. The remaining work is primarily focused on sensor integration and the first demonstration video.
+
+
+% ---------------------------------------------------------------------
+% BLOCK 3: REPLACE "4.3 Remaining Work"
+% ---------------------------------------------------------------------
+\subsection{Remaining Work}
+The next step is to film the first demonstration video. The main remaining tasks are:
+\begin{itemize}
+    \item Re-run \texttt{setup.sh} on the existing Pi to install Version 2.0 of the software (Appendix E.7), and run
+          the pre-flight sequence on hardware.
+    \item Film servo control from the web GUI and the live camera feed.
+    \item Add the logic level converter for the ultrasonic sensor (Appendix A) and film the head of the fish
+          oscillating for data collection.
+    \item Wire the IMU and flex sensors directly to the Pi's I\textsuperscript{2}C pins (not through the multiplexer
+          shown in Fig. 1) and calibrate them.
+    \item Connect the battery monitor and add the second and third servos.
+    \item Design electronics for version 2 based on collected version 1 data, including communication between the
+          Pi and the CAN network of segment controllers (Section 3.3).
+    \item Replace the web GUI's fixed access token with a proper login before the robot is used on a shared network.
+    \item Merge the code into the team repository.
+\end{itemize}
+
+The Pi electronics have therefore progressed from initial setup to working servo control on hardware and a complete
+browser-based run procedure. The remaining focus is on completing sensor integration, filming the first
+demonstration video, and merging the work into the team repository.
+
+
+% ---------------------------------------------------------------------
+% BLOCK 4: ADD to the end of "Appendix B: Useful Commands"
+% ---------------------------------------------------------------------
+Update the software and re-apply the system configuration (then answer \texttt{y} to reboot):
+\begin{verbatim}
+cd ~/BASS && git pull && ./setup.sh
+\end{verbatim}
+
+Run the simulation tests on any PC (no Pi needed):
+\begin{verbatim}
+pip install flask adafruit-circuitpython-ads1x15 \
+    adafruit-circuitpython-busdevice adafruit-blinka pyserial
+python tests/simulation/test_app_sensors.py           # 48 checks
+python tests/simulation/test_ultrasonic.py            # 19 checks
+python tests/simulation/test_ultrasonic.py nopyserial # 6 checks
+python tests/simulation/test_no_servo_driver.py       # 14 checks
+\end{verbatim}
+Each script prints \texttt{PASS} or \texttt{FAIL} for every check and \texttt{RESULT: ALL PASSED} at the end.
+
+
+% ---------------------------------------------------------------------
+% BLOCK 5: FILL "Appendix E: Web GUI" (currently empty)
+% ---------------------------------------------------------------------
+\section{Web GUI}
+The web GUI is the operator's interface to the robot. It runs on the Pi and opens in any browser on the same
+Wi-Fi network. After the one-time setup (Section 4.1), it is the only tool needed to run the robot.
+
+% Optional screenshot: save one as webgui.png and uncomment.
+% \begin{figure}[h]
+%     \centering
+%     \includegraphics[width=0.9\linewidth]{webgui.png}
+%     \caption{The web GUI with the Pre-flight Setup panel at the top.}
+% \end{figure}
+
+\subsection{Opening the GUI}
+\begin{enumerate}
+    \item Power on the robot and wait about one minute for the Pi to boot.
+    \item Open \texttt{http://basspi.local:5051} in a browser, replacing \texttt{basspi} with the hostname chosen
+          when the SD card was flashed. If the name is not found, use the Pi's IP address instead.
+    \item The live camera stream is also available on its own at \texttt{http://basspi.local:8889/cam}.
+\end{enumerate}
+
+\subsection{Pre-flight Sequence}
+The \textit{Pre-flight Setup} panel at the top of the page lists five steps. Each step unlocks the next.
+
+\begin{center}
+\begin{tabular}{|p{0.25\linewidth}|p{0.65\linewidth}|}
+\hline
+\textbf{Step} & \textbf{Operator action} \\ \hline
+1. System Check & Read the check table (Appendix E.3). It is re-run every 5\,s, so a board that is plugged back in
+                  turns OK by itself. Press \textit{Continue}. \\ \hline
+2. Center \& Align & Press \textit{Center All Servos}, check that the servo horns are straight, tick
+                     \textit{Horns aligned}, and press \textit{Continue}. \\ \hline
+3. Tare Bend Sensors & Hold the body straight and press \textit{Tare Now}. The panel moves to the next step. \\ \hline
+4. Camera \& Recording & Check that the stream status reads \textit{stream live}, then press
+                         \textit{Start Recording} or \textit{Skip}. \\ \hline
+5. Swim & Press \textit{Start Swimming} to turn on servos S1 to S3. Adjust the gait with the sliders further down
+          the page (Appendix E.4). \\ \hline
+\end{tabular}
+\end{center}
+
+\textit{STOP (Safe)}, at the top right of the panel, can be pressed at any time. It turns off and centers all
+servos and stops recording. \textit{Restart Sequence} clears the panel and returns to step 1.
+
+\subsection{System Check}
+The system check reports each item as \textbf{OK} (working), \textbf{WARN} (not working, but the robot can run
+without it) or \textbf{FAIL} (must be fixed before continuing). Only the servo driver is required.
+
+\begin{center}
+\begin{tabular}{|p{0.32\linewidth}|p{0.12\linewidth}|p{0.44\linewidth}|}
+\hline
+\textbf{Check} & \textbf{Required} & \textbf{Detail shown} \\ \hline
+Servo driver (PCA9685) & Yes & \textit{online}, or \textit{not answering on I2C 0x40} \\ \hline
+Battery monitor (INA219) & No & Battery voltage and percentage \\ \hline
+IMU (BMI270) & No & \textit{online}, or \textit{not answering on I2C 0x68} \\ \hline
+Flex sensors (ADS1115) & No & Current readings of both sensors \\ \hline
+Ultrasonic (SEN0598) & No & Distance in mm, \textit{no reply} or \textit{offline} \\ \hline
+Camera service & No & Whether the \texttt{mediamtx} service is running \\ \hline
+Camera stream & No & \textit{stream live} or \textit{camera not publishing} \\ \hline
+Free space for recordings & No & Free space on the SD card; warns below 1\,GB \\ \hline
+\end{tabular}
+\end{center}
+
+The button at the end of step 1 changes to match the result: \textit{Continue} when every check is OK,
+\textit{Continue Anyway} when some checks warn, and \textit{Servo Driver Required} (disabled) when the servo driver
+is not answering. A failed check has \textit{Restart Camera} and \textit{Show Log} buttons next to it.
+
+\subsection{Telemetry and Gait Controls}
+Below the pre-flight panel, the page shows live data and the gait controls:
+\begin{itemize}
+    \item \textbf{IMU Telemetry \& Orientation:} a 3D view that tilts with the BMI270, and a live acceleration
+          trace with acceleration (m/s\textsuperscript{2}) and angular velocity ($^\circ$/s).
+    \item \textbf{Bend Sensor Deflection:} readings and a live plot of both flex sensors. \textit{Set Center (Tare)}
+          does the same as pre-flight step 3.
+    \item \textbf{Ultrasonic Distance (SEN0598):} distance and status (\texttt{ok}, \texttt{no reply} or
+          \texttt{offline}) with a live trace. The sensor reads 0\,mm in air, since it only receives an echo underwater.
+    \item \textbf{Forward Camera Feed:} the live video, \textit{Start Recording} and \textit{Stop Recording}, and the
+          list of recordings (Appendix E.6).
+    \item \textbf{Anguilliform Kinematics:} the gait shared by all servos: tail amplitude, frequency, wavelength and
+          hardware gain.
+    \item \textbf{Actuator Configurations:} \textit{Center All Servos}, and for each servo a \textit{Power} button,
+          its position along the body ($x/L$) and its gain. Positions near 1.0 are at the tail and swing the most.
+\end{itemize}
+
+\subsection{System Buttons and Shutdown}
+The \textit{System} row at the bottom of the pre-flight panel controls the Pi. Each button asks for confirmation.
+
+\begin{center}
+\begin{tabular}{|p{0.22\linewidth}|p{0.68\linewidth}|}
+\hline
+\textbf{Button} & \textbf{Effect} \\ \hline
+Restart Camera & Restarts the camera stream. The video reconnects after a few seconds. \\ \hline
+Restart App & Centers the servos and restarts the application. The page reloads by itself after about 15\,s. \\ \hline
+Reboot Pi & Centers the servos, stops recording and reboots the Pi. The page reloads after about one minute. \\ \hline
+Shut Down Pi & Centers the servos, stops recording and powers off the Pi. \\ \hline
+Show Log & Shows the last 80 lines of the log of the selected service (\texttt{bass}, \texttt{mediamtx} or
+           \texttt{cam-record}). \\ \hline
+\end{tabular}
+\end{center}
+
+At the end of a run, press \textit{Shut Down Pi} and wait for the green LED on the Pi to stop flashing before
+removing power. Removing power without shutting down can corrupt the SD card.
+
+\subsection{Recordings}
+Recordings are saved on the Pi in \texttt{\textasciitilde/BASS/recordings/} as 5-minute \texttt{.mkv} files. They can
+be downloaded or deleted from the \textit{Recordings} list under the camera feed. The camera stream must be live
+before a recording can start; if it cannot start, the GUI reports the error.
+
+\subsection{Updating the Software}
+Version 2.0 changes the setup script, so a Pi that was set up with an earlier version must run it again once.
+Connect to the Pi over SSH and run:
+\begin{verbatim}
+cd ~/BASS && git pull && ./setup.sh
+\end{verbatim}
+Answer \texttt{y} when the script asks to reboot. For later updates that do not change \texttt{setup.sh},
+\texttt{git pull} followed by \textit{Restart App} in the GUI is enough. The setup script is safe to run more than once.
+
+\subsection{Troubleshooting}
+\begin{center}
+\begin{tabular}{|p{0.27\linewidth}|p{0.63\linewidth}|}
+\hline
+\textbf{Problem} & \textbf{What to check} \\ \hline
+Page does not load & Wait a full minute after power-on, check that the computer is on the same Wi-Fi network, and
+                     try the IP address instead of the hostname. \\ \hline
+Servo driver FAIL & PCA9685 wiring and its 3.3\,V supply; \texttt{sudo i2cdetect -y 1} should list \texttt{40}.
+                    The other readings keep updating, and the driver is detected within about 5\,s of being reconnected. \\ \hline
+IMU, flex or battery WARN & \texttt{sudo i2cdetect -y 1} should list \texttt{68} (IMU) and \texttt{48} (ADS1115).
+                            A reconnected board is detected within about 5\,s. \\ \hline
+Camera not publishing & Check the ribbon cable orientation, press \textit{Restart Camera}, then
+                        \textit{Show Log} for \texttt{mediamtx}. \\ \hline
+Ultrasonic \textit{offline} or \textit{no reply} & Check that TX and RX are not swapped, that the sensor supply
+                        ground is joined to the Pi's ground, and that the level converter is fitted (Appendix A). \\ \hline
+A button reports \textit{sudo refused} & Run \texttt{setup.sh} again (Appendix E.7). \\ \hline
+Recording fails to start & \textit{Show Log} for \texttt{cam-record}. The camera stream must be live first. \\ \hline
+\end{tabular}
+\end{center}
+
+\subsection{Security Note}
+The GUI and its buttons, including \textit{Reboot Pi} and \textit{Shut Down Pi}, are protected only by a fixed
+token written into the page. Anyone on the same network can use them, so the robot should be run on a private,
+lab or phone-hotspot network, not a public one.

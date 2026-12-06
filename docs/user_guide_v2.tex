@@ -1,0 +1,389 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\setlist{itemsep=2pt, topsep=4pt}
+\emergencystretch=2em
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\title{BASS v2.0 --- User Guide\\[4pt]\large Web setup panel, on-Pi sensors, and updating your robot}
+\author{Eunice Son (GitHub: \texttt{egs89-arch})}
+\date{December 3, 2026}
+
+\begin{document}
+\maketitle
+
+\noindent This guide covers what changed in v2.0 and how to use it. Flashing the SD card and connecting with
+SSH are the same as in the original setup guide; Section~4.2 lists only what is different.
+After the one-time setup, a normal run needs only a browser: no ping, no PuTTY.
+
+\medskip
+\begin{itemize}
+    \item \textbf{Web GUI:} \texttt{http://basspi.local:5051} (or \texttt{http://<ip>:5051}): pre-flight setup, telemetry, gait controls, camera, recordings.
+    \item \textbf{Camera stream:} \texttt{http://basspi.local:8889/cam} (also embedded in the GUI).
+\end{itemize}
+Replace \texttt{basspi} with the hostname you chose when flashing.
+
+% -------------------------------------------------------
+\section*{1. What's New in v2.0}
+% -------------------------------------------------------
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Change} & \textbf{What it means for you} \\
+\midrule
+Pre-flight Setup panel & A 5-step checklist at the top of the web page: system check, center servos, tare bend sensors,
+                         camera, swim. Each step unlocks the next. \\
+STOP (Safe) button & Always available: centers all servos and stops recording. \\
+System buttons & Restart Camera, Restart App, Reboot Pi and Shut Down Pi from the page, plus a log viewer.
+                 No SSH session is needed for a normal run. \\
+Sensors read on the Pi & BMI270 IMU and flex sensors (through an ADS1115) are read directly on the Pi Zero 2 W.
+                         No Arduino is needed on the robot. \\
+Ultrasonic panel & The SEN0598 distance sensor has its own panel with a live trace. \\
+Sensors keep running without the servo driver & If the PCA9685 is unplugged or not answering, the battery, IMU, flex and
+       ultrasonic readings still update. The app retries the servo driver every 5\,s and picks it up once it is plugged back in. \\
+Clearer errors & A recording that fails to start now shows an error instead of silently reporting success. \\
+\texttt{setup.sh}: 9 steps & New step 7 lets the page's system buttons run their fixed commands. \textbf{Existing robots must re-run
+       \texttt{setup.sh}} (Section~4.1). \\
+Tests and tools & \texttt{tests/} folder (simulation, servo sweep, Arduino bench tests) and a tendon calculator
+                  (\texttt{tendon\_calc/}, Section~11). \\
+\bottomrule
+\end{tabularx}
+
+% -------------------------------------------------------
+\section*{2. What You Need}
+% -------------------------------------------------------
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Part} & \textbf{Notes} \\
+\midrule
+Raspberry Pi Zero 2 W + microSD card & 16\,GB or more \\
+Waveshare UPS HAT (C) & Battery monitor (INA219) at I2C \texttt{0x43}; UPS HAT (A/B) at \texttt{0x42} is also detected \\
+PCA9685 servo driver + up to 3 servos & I2C \texttt{0x40}; servos on channels 0, 1, 2 \\
+Servo power supply & 5--6\,V (e.g.\ buck converter) into the PCA9685's V+ screw terminal \\
+BMI270 IMU breakout & I2C \texttt{0x68} \\
+ADS1115 ADC + 2 flex sensors + 2 fixed resistors & I2C \texttt{0x48} \\
+DFRobot SEN0598 ultrasonic sensor & UART; 5\,V supply \\
+Raspberry Pi Camera (v2 or v3) & With the \textbf{Zero} ribbon cable (narrow connector) \\
+Laptop or phone on the same Wi-Fi & To open the web page \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+\noindent Every board except the servo driver is optional: the page shows a warning for anything missing and
+everything else keeps working.
+
+% -------------------------------------------------------
+\section*{3. Wiring}
+% -------------------------------------------------------
+All I2C boards share the same four Pi pins. Use \textbf{3.3\,V only, never 5\,V}, for these boards.
+
+\medskip
+\begin{tabularx}{\linewidth}{@{}llL@{}}
+\toprule
+\textbf{Pi pin} & \textbf{Signal} & \textbf{Goes to} \\
+\midrule
+1 & 3.3\,V & VCC/VDD of PCA9685, BMI270, ADS1115 \\
+3 & SDA & SDA of PCA9685, BMI270, ADS1115 \\
+5 & SCL & SCL of PCA9685, BMI270, ADS1115 \\
+6 & GND & GND of all boards \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+\begin{itemize}
+    \item \textbf{ADS1115:} ADDR pin $\rightarrow$ GND (sets address \texttt{0x48}).
+    \item \textbf{Flex sensors:} 3.3\,V $\rightarrow$ flex sensor $\rightarrow$ ADS1115 \textbf{A0} (flex 1) or \textbf{A1} (flex 2)
+          $\rightarrow$ fixed resistor $\rightarrow$ GND.
+    \item \textbf{Servos:} PCA9685 channels \textbf{0, 1, 2}. Power them through the PCA9685's V+ screw terminal, never from the Pi's pins.
+    \item \textbf{SEN0598 ultrasonic:} red $\rightarrow$ 5\,V (pin 4), black $\rightarrow$ GND (pin 14), yellow $\rightarrow$ Pi TXD (pin 8),
+          white $\rightarrow$ Pi RXD (pin 10). If the sensor does not answer the Pi's 3.3\,V trigger, put a 3.3\,V/5\,V logic level
+          converter (e.g.\ SparkFun BOB-12009) on the yellow and white wires.
+    \item \textbf{Separate supplies:} if the servos or the ultrasonic sensor run from their own supply, join that supply's
+          ground to the Pi's ground. Without a shared ground, the serial and PWM signals have no reference.
+    \item \textbf{Camera:} ribbon into the Pi's camera connector, contacts facing the board.
+    \item \textbf{UPS HAT (C):} mounts on the Pi's header.
+\end{itemize}
+
+\noindent To test the IMU, flex sensors or ultrasonic sensor on their own with an Arduino Mega, see
+\texttt{tests/arduino/README.md}.
+
+% -------------------------------------------------------
+\section*{4. Installing or Updating}
+% -------------------------------------------------------
+\subsection*{4.1 Updating a robot that is already set up}
+v2.0 changes \texttt{setup.sh}, so the setup script must be run again after pulling. Connect over SSH once:
+\begin{verbatim}
+ssh <username>@basspi.local
+cd ~/BASS && git pull && ./setup.sh
+\end{verbatim}
+When it asks \textbf{``Reboot now? (y/N)''}, type \texttt{y}. After the reboot, everything else is done from the web page.
+
+\medskip
+\noindent Wires can stay connected while you update. For later updates that do not change \texttt{setup.sh},
+\texttt{git pull} followed by the page's \textbf{Restart App} button is enough. If unsure, re-run \texttt{setup.sh}: it is safe to run more than once.
+
+\subsection*{4.2 First-time install}
+\begin{enumerate}
+    \item Flash the SD card with Raspberry Pi Imager as in the original guide. Choose \textbf{Raspberry Pi OS Lite} (Bookworm or later),
+          set the hostname, username and password, Wi-Fi, and enable SSH. Any username works.
+    \item SSH in and download the code. It \textbf{must} end up in \texttt{\textasciitilde/BASS}:
+\begin{verbatim}
+sudo apt update && sudo apt install -y git
+git clone -b zero2w-sensors https://github.com/egs89-arch/BASS.git ~/BASS
+\end{verbatim}
+    \item Run the setup script (10--20 minutes on a Zero 2 W, mostly installing packages), then answer \texttt{y} to reboot:
+\begin{verbatim}
+cd ~/BASS
+./setup.sh
+\end{verbatim}
+\end{enumerate}
+
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Step} & \textbf{What \texttt{setup.sh} does} \\
+\midrule
+0 & Backs up \texttt{/boot/firmware/config.txt} \\
+1 & Installs ffmpeg, camera tools, Flask, pyserial and the Adafruit sensor libraries \\
+2 & Turns on camera auto-detect \\
+3 & Turns on I2C and the UART on pins 8/10, and turns off the serial login console \\
+4 & Creates the \texttt{bass} service (the web app, starts at boot) \\
+5 & Creates the \texttt{mediamtx} service (the camera stream, starts at boot) \\
+6 & Creates the \texttt{cam-record} service (started and stopped by the Record buttons) \\
+7 & \textbf{New:} lets the page's buttons run their fixed commands (\texttt{/etc/sudoers.d/bass}) \\
+8 & Points \texttt{mediamtx.yml} at \texttt{start-camera.sh} \\
+9 & Starts everything and prints the web address \\
+\bottomrule
+\end{tabularx}
+
+% -------------------------------------------------------
+\section*{5. Every Run: the Pre-flight Sequence}
+% -------------------------------------------------------
+\begin{enumerate}
+    \item Power on the robot and wait about a minute.
+    \item Open \textbf{\texttt{http://basspi.local:5051}} in a browser on the same Wi-Fi (or use the Pi's IP address).
+    \item Work through the \textbf{Pre-flight Setup} card at the top of the page. Each step unlocks the next.
+\end{enumerate}
+
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Step} & \textbf{What to do} \\
+\midrule
+1. System Check & Read the check table (below). It re-checks every 5\,s, so a board you plug back in turns OK by itself.
+                  Use the \emph{Restart Camera} / \emph{Show Log} buttons next to a problem, then press \emph{Continue}. \\
+2. Center \& Align & Press \emph{Center All Servos}, check the horns are straight, tick \emph{Horns aligned}, then \emph{Continue}. \\
+3. Tare Bend Sensors & Hold the body straight and press \emph{Tare Now}. The page moves on by itself. \\
+4. Camera \& Recording & Check the stream says \emph{stream live}. Press \emph{Start Recording} or \emph{Skip}. \\
+5. Swim & \emph{Start Swimming} turns on servos S1--S3. Adjust the gait with the sliders further down (Section~6). \\
+\bottomrule
+\end{tabularx}
+
+\subsection*{5.1 The system check}
+\begin{tabularx}{\linewidth}{@{}lcL@{}}
+\toprule
+\textbf{Check} & \textbf{Required} & \textbf{Detail shown} \\
+\midrule
+Servo driver (PCA9685) & Yes & \emph{online}, or \emph{not answering on I2C 0x40} \\
+Battery monitor (INA219) & No & Voltage and percent \\
+IMU (BMI270) & No & \emph{online}, or \emph{not answering on I2C 0x68} \\
+Flex sensors (ADS1115) & No & Current S1 and S2 readings \\
+Ultrasonic (SEN0598) & No & Distance in mm, or \emph{no reply} / \emph{offline} \\
+Camera service (mediamtx) & No & \emph{active}, or why it is not running \\
+Camera stream & No & \emph{stream live}, or \emph{camera not publishing} \\
+Free space for recordings & No & GB free; warns below 1\,GB \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+\noindent \textbf{OK} = working. \textbf{WARN} = not working, but the robot can run without it. \textbf{FAIL} = must be fixed.
+The step 1 button changes to match:
+
+\medskip
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Button reads} & \textbf{Meaning} \\
+\midrule
+Continue & Everything is OK. \\
+Continue Anyway & Some checks warn, but the servo driver is online. You can go on. \\
+Servo Driver Required & The servo driver is not answering. Fix it before going on (Section~9). The other readings on the page still update. \\
+\bottomrule
+\end{tabularx}
+
+\subsection*{5.2 Stopping and starting over}
+\begin{itemize}
+    \item \textbf{STOP (Safe)}, top right of the card, always works: it turns off and centers all servos and stops recording.
+          While swimming, it returns you to step 5.
+    \item \textbf{Restart Sequence} unticks everything and goes back to step 1.
+\end{itemize}
+
+% -------------------------------------------------------
+\section*{6. The Rest of the Page}
+% -------------------------------------------------------
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Panel} & \textbf{What it shows / does} \\
+\midrule
+IMU Telemetry \& Orientation & A 3D cube that tilts with the BMI270 (\emph{Node 1}). \emph{Node 2} stays offline and the heading
+                               stays at 0: there is one IMU, and the BMI270 has no magnetometer. \\
+Real-time Acceleration Trace & Live plot of acceleration, with a table of acceleration (m/s$^2$) and gyro ($^\circ$/s). \\
+Bend Sensor Deflection & Flex sensor readings and plot. \emph{Set Center (Tare)} does the same as pre-flight step 3; Pos/Neg Sensitivity scale the plot. \\
+Ultrasonic Distance (SEN0598) & Distance and status: \texttt{ok}, \texttt{no reply} or \texttt{offline}. Reads \texttt{0 mm} in air: the sensor only gets an echo underwater. \\
+Forward Camera Feed & Live video, \emph{Start Recording} / \emph{Stop Recording}, and the Recordings list (Section~8). \\
+Anguilliform Kinematics & Gait shared by all servos: Tail Amp.\ ($^\circ$), Frequency (Hz), Wavelength ($\lambda/L$), Hardware Gain. \\
+Actuator Configurations & \emph{Center All Servos}; for each servo, a \emph{Power} button, Body Position ($x/L$) and Servo Gain.
+                          Body Position near 1.0 = tail (large swing); smaller values = closer to the head (smaller swing). \\
+\bottomrule
+\end{tabularx}
+
+% -------------------------------------------------------
+\section*{7. System Buttons, Logs and Shutting Down}
+% -------------------------------------------------------
+The \textbf{System} row at the bottom of the Pre-flight card. Every button asks for confirmation first.
+
+\medskip
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Button} & \textbf{What happens} \\
+\midrule
+Restart Camera & Restarts the camera stream; the video reconnects after a few seconds. \\
+Restart App & Centers the servos and restarts the web app. The page reloads by itself (about 15\,s). \\
+Reboot Pi & Centers the servos, stops recording, reboots. The page reloads when the Pi is back (about a minute). \\
+Shut Down Pi & Centers the servos, stops recording, powers the Pi off. \\
+Log + Show Log & Shows the last 80 lines of the \texttt{bass}, \texttt{mediamtx} or \texttt{cam-record} log on the page. \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+\noindent \textbf{When you are done:} press \textbf{Shut Down Pi} and wait for the green LED to stop flashing before
+unplugging or switching off the battery. Pulling power without this can corrupt the SD card.
+
+% -------------------------------------------------------
+\section*{8. Recordings}
+% -------------------------------------------------------
+Recordings are saved on the Pi in \texttt{\textasciitilde/BASS/recordings/} as 5-minute \texttt{.mkv} files.
+Download or delete them from the \textbf{Recordings} list under the camera feed (press \emph{Refresh List} to update it).
+The camera stream must be live before a recording can start; if it cannot, the page now says \emph{Start recording failed}
+with the reason.
+
+% -------------------------------------------------------
+\section*{9. Troubleshooting}
+% -------------------------------------------------------
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Problem} & \textbf{What to check} \\
+\midrule
+Page does not load & Wait a full minute after power-on. Is your laptop on the same Wi-Fi? Try the IP instead of \texttt{basspi.local}.
+                     If it still fails, SSH in and run \texttt{systemctl status bass}. \\
+Servo driver FAIL & PCA9685 wiring and its 3.3\,V supply. Over SSH, \texttt{sudo i2cdetect -y 1} should list \texttt{40}.
+                    The rest of the page keeps updating meanwhile; once the driver answers, it turns OK within about 5\,s. \\
+IMU / flex / battery WARN & \texttt{sudo i2cdetect -y 1} should show \texttt{68} (IMU), \texttt{48} (ADS1115), \texttt{43} (UPS HAT).
+                            A board plugged back in is picked up within about 5\,s. \\
+Camera \emph{not publishing} & Ribbon seated the right way round? Press \emph{Restart Camera}, then \emph{Show Log} $\rightarrow$ \texttt{mediamtx}. \\
+Ultrasonic \texttt{0 mm} & Normal in air. \\
+Ultrasonic \emph{offline} / \emph{no reply} & TX/RX wires swapped? Sensor powered, with its ground joined to the Pi's? \texttt{setup.sh} run and the Pi rebooted (it enables the UART)?
+                       If it works on the Arduino Mega but not the Pi, add the level converter (Section~3). \\
+Button says \emph{sudo refused} & Re-run \texttt{./setup.sh} (it installs \texttt{/etc/sudoers.d/bass}). Expected on robots set up before v2.0. \\
+\emph{Start recording failed} & \emph{Show Log} $\rightarrow$ \texttt{cam-record}. The camera stream has to be live first. \\
+\texttt{mediamtx} will not start & The included binary is 32-bit ARM. Replace it with the 64-bit one (Appendix~A), then reboot. \\
+\bottomrule
+\end{tabularx}
+
+% -------------------------------------------------------
+\section*{10. Tests}
+% -------------------------------------------------------
+The simulation tests run the real app against simulated chips on any PC, no Pi needed:
+\begin{verbatim}
+pip install flask adafruit-circuitpython-ads1x15 adafruit-circuitpython-busdevice \
+    adafruit-blinka pyserial
+python tests/simulation/test_app_sensors.py
+\end{verbatim}
+
+\begin{tabularx}{\linewidth}{@{}lrL@{}}
+\toprule
+\textbf{Test} & \textbf{Checks} & \textbf{Covers} \\
+\midrule
+\texttt{test\_app\_sensors.py} & 48 & IMU, flex sensors, battery, servo loop, pre-flight panel and system buttons \\
+\texttt{test\_ultrasonic.py} & 19 & Ultrasonic sensor, including corrupted serial data \\
+\texttt{test\_ultrasonic.py nopyserial} & 6 & App still runs without pyserial \\
+\texttt{test\_no\_servo\_driver.py} & 14 & \textbf{New:} sensors keep updating with no servo driver, and the driver is picked up when it appears \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+\noindent Each prints \texttt{PASS}/\texttt{FAIL} per check and \texttt{RESULT: ALL PASSED} at the end. All four pass as of this guide.
+The servo sweep test (\texttt{tests/sweep/}) and Arduino bench tests (\texttt{tests/arduino/}) are described in \texttt{tests/README.md}.
+
+% -------------------------------------------------------
+\section*{11. Tendon Calculator}
+% -------------------------------------------------------
+\texttt{tendon\_calc/index.html} is a design tool for the tendon-driven body: head pod $\rightarrow$ modules 1--3 $\rightarrow$ tail fin.
+Open it by double-clicking the file; it runs in any browser, offline, with nothing to install. It does not talk to the robot.
+
+\subsection*{11.1 Inputs (left panel)}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Group} & \textbf{Inputs} \\
+\midrule
+Bend angles & $\theta_1$, $\theta_2$, $\theta_3$ for modules 1--3 ($-90^\circ$ to $+90^\circ$; negative = bends left) \\
+Module & Module length $L_m$, discs per module, disc thickness, backbone modulus $E$, height $H$ and thickness $t_b$ \\
+Actuation & Tendon offset $d$ from the backbone, horn hole / spool radius $r$, servo torque $\tau$ (kg$\cdot$cm), servo travel limit;
+            \emph{Horn} or \emph{Spool} output \\
+Drawing only & Head pod and tail fin length, body width, bulkhead thickness (change the drawing, not the results) \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+\noindent Each input has a slider and a number box. The drawings show the whole fish to scale (top view, head on the left);
+click a module, or use the Module 1/2/3 buttons, to see it in the close-up next to its servo horn or spool.
+
+\subsection*{11.2 Outputs and warnings}
+The \textbf{Outputs} table gives, for each module: tendon lengths, pull and let-out needed, slack on the passive tendon,
+servo angle $\varphi$, moment and tendon tension needed to hold the bend, servo torque needed (kg$\cdot$cm and N$\cdot$m),
+the maximum tension and moment at full servo torque, and the motion ratio $\theta/\varphi$.
+Open \emph{Intermediates} at the bottom to check the numbers by hand.
+
+\medskip
+\noindent \textbf{Set current as base case} keeps the current design so you can compare changes against it; \emph{Clear} removes it.
+Problems show in red in the table and the drawings:
+
+\medskip
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\textbf{Warning} & \textbf{Meaning / fix} \\
+\midrule
+discs don't fit & Discs fill the whole module ($n_{disc}\cdot t \ge L_m$). Fewer or thinner discs, or a longer module. \\
+$\rho < d$ & Bend too tight for the tendon offset. Smaller $\theta$ or smaller $d$. \\
+unreachable & The pull needed is more than the horn radius $r$ can give. Larger $r$ or smaller $\theta$. \\
+$\varphi$ past servo limit & The servo would have to turn past its travel limit. \\
+servo too weak & Torque needed is more than the servo's $\tau$. Stronger servo, smaller $r$, or a thinner/softer backbone. \\
+d past disc edge & Tendon offset is outside the body width. \\
+\bottomrule
+\end{tabularx}
+
+% -------------------------------------------------------
+\section*{12. Security Note}
+% -------------------------------------------------------
+The page and its buttons (including Reboot and Shut Down) are protected only by a fixed token written into the page itself.
+Anyone on the same network can use them. Run the robot on a private, lab or phone-hotspot Wi-Fi, not a public one.
+
+% -------------------------------------------------------
+\appendix
+\section*{Appendix A. Useful Commands}
+% -------------------------------------------------------
+\begin{verbatim}
+cd ~/BASS && git pull && ./setup.sh       # update (Section 4.1)
+sudo i2cdetect -y 1                       # 40 servo, 43 battery, 48 ADS1115, 68 IMU
+systemctl is-active mediamtx bass         # both "active"
+journalctl -u bass -n 40 --no-pager       # device online / not ready messages
+vcgencmd get_throttled                    # 0x0 = power OK
+\end{verbatim}
+
+\noindent Replace the 32-bit \texttt{mediamtx} with the 64-bit one, then reboot:
+\begin{verbatim}
+cd ~/BASS && tar -xzf mediamtx_v1.7.0_linux_arm64v8.tar.gz mediamtx
+\end{verbatim}
+
+\end{document}

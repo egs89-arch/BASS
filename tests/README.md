@@ -12,7 +12,7 @@ INA219 and the SEN0598 on a fake serial port.
 
 ```
 pip install flask adafruit-circuitpython-ads1x15 adafruit-circuitpython-busdevice adafruit-blinka pyserial
-python tests/simulation/test_app_sensors.py          # IMU, flex sensors, battery, servo loop (22 checks)
+python tests/simulation/test_app_sensors.py          # IMU, flex sensors, battery, servo loop, pre-flight panel (47 checks)
 python tests/simulation/test_ultrasonic.py           # ultrasonic sensor (19 checks)
 python tests/simulation/test_ultrasonic.py nopyserial  # app still runs without pyserial (6 checks)
 ```

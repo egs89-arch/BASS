@@ -261,6 +261,108 @@ try:
 except RuntimeError as e:
     check("non-BMI270 rejected", "not a BMI270" in str(e), e)
 
+sys.__stdout__.write("\n--- 6) pre-flight panel: system check, system buttons, logs\n")
+import json, socket, subprocess
+AUTH = {"X-API-Token": my_app.TOKEN}
+
+# Fake subprocess for my_app only: record every command, and pick return codes per command
+calls, popens, rcs = [], [], {}
+def fake_run(args, **kw):
+    calls.append(list(args))
+    return types.SimpleNamespace(returncode=rcs.get(tuple(args), 0), stdout="fake output", stderr="")
+my_app.subprocess = types.SimpleNamespace(run=fake_run, Popen=lambda args, **kw: popens.append(list(args)),
+                                          TimeoutExpired=subprocess.TimeoutExpired)
+class FakeResp(io.BytesIO):
+    def __enter__(self): return self
+    def __exit__(self, *a): self.close()
+real_urlopen = my_app.urlopen
+my_app.urlopen = lambda url, timeout=None: FakeResp(json.dumps({"ready": True}).encode())
+
+def preflight():
+    r = client.get("/api/preflight", headers=AUTH)
+    j = r.get_json()
+    return j, {c["id"]: c for c in j["checks"]}
+
+check("preflight needs the token", client.get("/api/preflight").status_code == 401)
+j, c = preflight()
+check("preflight lists all 8 checks",
+      set(c) == {"servo", "battery", "imu", "flex", "sonar", "camera_service", "camera_stream", "disk"}, sorted(c))
+check("servo, battery, IMU, flex all OK with every fake chip present",
+      all(c[k]["ok"] for k in ("servo", "battery", "imu", "flex")), {k: c[k]["detail"] for k in c})
+check("battery detail shows 3.70 V", "3.70 V" in c["battery"]["detail"], c["battery"]["detail"])
+check("camera service + stream OK when systemctl and MediaMTX say so",
+      c["camera_service"]["ok"] and c["camera_stream"]["ok"])
+check("only the servo driver is required", [k for k in c if c[k]["required"]] == ["servo"])
+check("no sonar on the PC -> WARN, but still ready", not c["sonar"]["ok"] and j["ready"], c["sonar"]["detail"])
+check("disk check reports free space", "GB free" in c["disk"]["detail"], c["disk"]["detail"])
+
+rcs[("systemctl", "is-active", "mediamtx")] = 3
+check("mediamtx inactive -> camera service not OK", not preflight()[1]["camera_service"]["ok"])
+rcs.clear()
+
+# Real urlopen against a port that accepts the connection but never answers: must time out, not hang
+silent = socket.socket(); silent.bind(("127.0.0.1", 0)); silent.listen(1)
+my_app.urlopen = real_urlopen
+my_app.MEDIAMTX_API = f"http://127.0.0.1:{silent.getsockname()[1]}/v3/paths/get/cam"
+t0 = time.time(); c = preflight()[1]; dt = time.time() - t0
+check("MediaMTX hung -> stream not OK, check still returns in < 2.5 s",
+      not c["camera_stream"]["ok"] and dt < 2.5, f"{dt:.2f} s, {c['camera_stream']['detail']}")
+silent.close()
+
+BMI.fail = True
+time.sleep(0.5)
+check("BMI270 wire loose -> IMU check not OK", not preflight()[1]["imu"]["ok"])
+BMI.fail = False
+
+check("reboot needs the token", client.post("/api/system/reboot").status_code == 401)
+my_app.servo_params["S1"]["enabled"] = True
+calls.clear(); popens.clear()
+r = client.post("/api/system/reboot", headers=AUTH)
+check("reboot accepted", r.status_code == 200 and r.get_json()["ok"], r.get_json())
+check("reboot: sudo permission checked first", calls[0] == ["sudo", "-n", "-l", "systemctl", "reboot"], calls)
+check("reboot: recording stopped first", ["sudo", "-n", "systemctl", "stop", "cam-record"] in calls, calls)
+check("reboot: servos disabled and centered",
+      not any(p["enabled"] for p in my_app.servo_params.values()) and my_app.servo_0.angle == 90,
+      my_app.servo_0.angle)
+check("reboot command not run before the reply", popens == [])
+time.sleep(1.0)
+check("reboot command runs after the reply", popens == [["sudo", "-n", "systemctl", "reboot"]], popens)
+
+calls.clear(); popens.clear()
+rcs[("sudo", "-n", "-l", "systemctl", "poweroff")] = 1
+r = client.post("/api/system/shutdown", headers=AUTH)
+time.sleep(1.0)
+check("shutdown refused by sudo -> 500 with a hint, nothing run",
+      r.status_code == 500 and "setup.sh" in r.get_json()["output"] and popens == [], r.get_json())
+rcs.clear()
+
+calls.clear()
+r = client.post("/api/system/restart-camera", headers=AUTH)
+check("restart camera runs right away", r.status_code == 200 and calls == [["sudo", "-n", "systemctl", "restart", "mediamtx"]], calls)
+check("unknown system action -> 404", client.post("/api/system/rm-rf", headers=AUTH).status_code == 404)
+
+calls.clear()
+r = client.get("/api/logs/bass", headers=AUTH)
+check("bass log read with journalctl",
+      r.get_json()["log"] == "fake output" and calls == [["sudo", "-n", "journalctl", "-u", "bass", "-n", "80", "--no-pager"]], calls)
+check("logs of other units -> 404", client.get("/api/logs/sshd", headers=AUTH).status_code == 404)
+
+rcs[("sudo", "-n", "systemctl", "start", "cam-record")] = 1
+r = client.post("/api/record/start", headers=AUTH)
+check("failed record start now reports 500 (was always ok)", r.status_code == 500 and not r.get_json()["ok"])
+rcs.clear()
+
+page = client.get("/").get_data(as_text=True)
+check("page has the pre-flight panel, 5 steps and STOP",
+      'id="preflight"' in page and all(f'id="pf{i}"' in page for i in range(1, 6)) and "STOP (Safe)" in page)
+
+# Servo driver missing -> not ready (last: the servo loop stays down after this)
+pca_mod.PCA9685 = lambda i2c: (_ for _ in ()).throw(ValueError("No I2C device at address 0x40"))
+my_app.servo_0 = None
+time.sleep(0.3)
+j, c = preflight()
+check("no servo driver -> FAIL and not ready", not c["servo"]["ok"] and not j["ready"], c["servo"]["detail"])
+
 sys.__stdout__.write("\nRESULT: " + ("ALL PASSED" if not failures else f"{len(failures)} FAILED: {failures}") + "\n")
 sys.__stdout__.flush()
 os._exit(1 if failures else 0)
