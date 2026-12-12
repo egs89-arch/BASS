@@ -141,8 +141,9 @@ The **System** row also has *Restart Camera*, *Restart App* (the page reloads by
 *Reboot Pi*, and a log viewer (`bass`, `mediamtx`, `cam-record`, `bass-can`).
 
 ### Fish Lite PCB (CAN)
-The **IMU 2** panel shows the PCB's acceleration, gyro and orientation. At boot the Pi listens at 1M, 500k,
-250k and 125k bit/s until it hears the PCB, so the PCB can be switched on before or after the Pi.
+The **IMU 2** panel shows the PCB's acceleration, gyro and orientation. At boot the Pi listens at 500k, 1M,
+250k and 125k bit/s until it hears the PCB's IMU messages, so the PCB can be switched on before or after the Pi.
+The Fish Lite V0.5 runs at 500k.
 
 To fix the bitrate, or to choose a PCB when there are several on the bus, edit `/etc/default/bass-can` over SSH
 (`sudo nano /etc/default/bass-can`) and reboot. To print the raw readings over SSH, run
@@ -172,8 +173,8 @@ instead.
 | Camera *not publishing* | Ribbon seated the right way round? Press *Restart Camera*, then *Show Log* → `mediamtx`. |
 | Ultrasonic shows `0 mm` | Normal in air. The SEN0598 only gets an echo underwater. |
 | Ultrasonic *offline* / *no reply* | Check the TX/RX wires aren't swapped, and that `setup.sh` was run and the Pi rebooted (it enables the UART). |
-| Fish Lite: *CAN converter not found* | The Pi can't talk to the BFF. Check its 3V, GND, SCK, MOSI, MISO and A3 wires, and that `setup.sh` was run, then reboot. |
-| Fish Lite: *searching for the bitrate* | No data at any bitrate. Is the PCB powered? Check the BFF's INT jumper is soldered, its A0 and 5V wires, CAN H/L not swapped, and the 60 Ω termination (section 2). |
+| Fish Lite: *CAN converter not found* | The Pi can't talk to the BFF. Check its 3V, GND, SCK, MOSI, MISO and A3 connections, and solder any that are only pushed in. The Pi retries every few seconds, so no reboot is needed. If it stays like this with good wiring, cut the Pi's power completely and start again. If it says *driver not loaded*, run `setup.sh` and reboot. |
+| Fish Lite: *searching for the bitrate* | No IMU messages at any bitrate. Is the PCB powered? Check the BFF's INT jumper is soldered, its A0 and 5V wires, CAN H/L not swapped, and the 60 Ω termination (section 2). If `candump can0` shows other messages, set `CAN_BITRATE=500000` in `/etc/default/bass-can` and reboot. |
 | Fish Lite: *can0 up* but no data | If it never worked: the bitrate is right but no IMU reports arrive, so check `CAN_NODE` in `/etc/default/bass-can`. If it stopped: check the PCB's power and CAN wires. |
 | Button says *sudo refused* | Run `./setup.sh` again (it installs `/etc/sudoers.d/bass`). |
 | *Start recording failed* | Show Log → `cam-record`. The camera stream has to be live first. |

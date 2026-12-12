@@ -108,13 +108,13 @@ class CanImu:
         """(status, what to check) while no IMU reports are arriving."""
         if can is None:
             return "offline", "python-can not installed, re-run setup.sh"
-        if not os.path.isdir(self.if_dir):
-            return "offline", "CAN converter not found: check its SPI wiring and 3V/5V, then reboot"
         try:
             with open(self.state_file) as f:
                 state = f.read().strip()
         except OSError:
             state = "can0 is not started"
+        if not os.path.isdir(self.if_dir):
+            return "offline", f"CAN converter not found ({state})"
         who = f"node {self.node}" if self.node else "the PCB"
         return "no data", f"nothing from {who} ({state})"
 

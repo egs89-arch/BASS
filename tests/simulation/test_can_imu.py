@@ -76,11 +76,13 @@ for name, q, want in (("identity", (0, 0, 0, 1), (0, 0, 0)), ("90 deg roll", (h,
 check("all zeros gives None instead of a crash", can_imu.quat_to_euler(0, 0, 0, 0) is None)
 
 section("2) no converter")
+with open(STATE, "w") as f: f.write("converter not answering, check its wiring (retrying)\n")
 my_app.can_imu = new_reader()
 time.sleep(0.3)
 row = can_row()
 check("System Check warns, names the converter, not required",
-      not row["ok"] and not row["required"] and "converter not found" in row["detail"], row["detail"])
+      not row["ok"] and not row["required"] and "converter not found" in row["detail"]
+      and "check its wiring" in row["detail"], row["detail"])
 
 section("3) converter there, PCB silent")
 os.mkdir(IFACE)

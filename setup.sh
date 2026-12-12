@@ -74,11 +74,14 @@ echo "  UART enabled on /dev/serial0 (serial console off)"
 # --- CAN converter (Adafruit 5877, MCP25625 on SPI0) for the Fish Lite PCB ---
 # The MCP25625 is an MCP2515 with a built-in transceiver, so it uses the mcp2515 overlay.
 # 16 MHz is the board's crystal; interrupt=25 is the GPIO (pin 22) its INT pad is wired to.
+# SPI runs at 2 MHz instead of the default 10 MHz, to allow for jumper wires instead of a proper board.
 echo "[4/10] Configuring CAN..."
 sudo raspi-config nonint do_spi 0
+# Earlier versions of this script didn't set the SPI speed
+sudo sed -i 's/^dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25$/&,spimaxfrequency=2000000/' "$CONFIG"
 if ! grep -q '^dtoverlay=mcp2515' "$CONFIG"; then
     # [all] so the line applies even if the file ends in a section for another Pi model
-    printf '\n[all]\ndtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25\n' | sudo tee -a "$CONFIG" > /dev/null
+    printf '\n[all]\ndtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25,spimaxfrequency=2000000\n' | sudo tee -a "$CONFIG" > /dev/null
 fi
 # Keep the settings if they were edited
 if [ ! -f "$CAN_DEFAULTS" ]; then
@@ -100,11 +103,13 @@ Description=Start can0 for the Fish Lite PCB
 [Service]
 EnvironmentFile=-/etc/default/bass-can
 RuntimeDirectory=bass-can
+# Keep the status text for the web page if the script stops
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/local/sbin/bass-can-up
 RemainAfterExit=yes
 Restart=on-failure
 RestartSec=10
-# 2 = no converter found
+# 2 = wrong setting or driver not loaded
 RestartPreventExitStatus=2
 
 [Install]
