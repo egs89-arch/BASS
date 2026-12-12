@@ -1,7 +1,8 @@
 # BASS
 
 Control and telemetry for the BASS eel robot. It runs on a Raspberry Pi Zero 2 W: servos on a PCA9685,
-a BMI270 IMU, two flex sensors, a SEN0598 ultrasonic sensor, a UPS battery HAT and the Pi camera.
+a BMI270 IMU, two flex sensors, a SEN0598 ultrasonic sensor, a UPS battery HAT, the Pi camera and the
+Fish Lite PCB's IMU over CAN.
 Everything is run from a web page. After the one-time setup below, a normal run needs only a browser.
 
 - **Web GUI:** `http://<pi>:5051`: pre-flight setup, telemetry, gait controls, camera, recordings
@@ -19,6 +20,7 @@ Everything is run from a web page. After the one-time setup below, a normal run 
 | BMI270 IMU breakout | I2C `0x68` |
 | ADS1115 ADC + 2 flex sensors + 2 fixed resistors | I2C `0x48` |
 | DFRobot SEN0598 ultrasonic sensor | UART |
+| Fish Lite PCB + Adafruit CAN Bus BFF (product 5877) | CAN. The BFF is wired to the Pi's SPI pins |
 | Raspberry Pi camera + **Zero** camera ribbon (the narrow connector) | |
 | A laptop on the same Wi-Fi network | To flash the SD card and open the web page |
 
@@ -41,6 +43,26 @@ All I2C boards share the same four pins (3.3 V only, never 5 V):
   white → Pi RXD (pin 10). If the white wire idles above 3.3 V, put a 10k/20k divider on it.
 - **Camera:** ribbon into the Pi's camera connector, contacts facing the board.
 - **UPS HAT (C):** mounts on the Pi's header.
+
+### CAN converter (Adafruit 5877 CAN Bus BFF)
+
+The BFF is made to stack on a QT Py, so solder wires to its pads. Wire it with the power off:
+
+| BFF pad | Pi pin | Signal |
+|---|---|---|
+| 5V | 2 | 5 V (CAN transceiver) |
+| 3V | 17 | 3.3 V (chip and data pins) |
+| GND | 20 | Ground |
+| SCK | 23 | SPI clock (GPIO11) |
+| MOSI | 19 | SPI data to the BFF (GPIO10) |
+| MISO | 21 | SPI data to the Pi (GPIO9) |
+| A3 | 24 | Chip select (GPIO8) |
+| A0 | 22 | Interrupt (GPIO25) |
+
+- **Solder the INT jumper on the BFF closed.** It ships open, and no data arrives without it.
+- **3-pin plug to the PCB:** GND, CAN H, CAN L, in that order. Connect all three.
+- **Termination:** a CAN bus needs a 120 Ω resistor at each end. The BFF's is already on (cut its *Trm* jumper
+  only if the BFF isn't at an end). With everything off, CAN H to CAN L should measure about 60 Ω.
 
 To test the IMU, flex sensors or ultrasonic sensor on their own (no Pi), see
 [tests/arduino/README.md](tests/arduino/README.md).
@@ -77,7 +99,7 @@ To test the IMU, flex sensors or ultrasonic sensor on their own (no Pi), see
    cd ~/BASS
    ./setup.sh
    ```
-   It does these 9 steps:
+   It does these steps:
 
    | Step | What it does |
    |---|---|
@@ -85,14 +107,15 @@ To test the IMU, flex sensors or ultrasonic sensor on their own (no Pi), see
    | 1 | Installs ffmpeg, camera tools, Flask and the Adafruit sensor libraries |
    | 2 | Turns on camera auto-detect |
    | 3 | Turns on I2C and the UART on pins 8/10, and turns off the serial login console |
-   | 4 | Creates the `bass` service (the web app, starts at boot) |
-   | 5 | Creates the `mediamtx` service (the camera stream, starts at boot) |
-   | 6 | Creates the `cam-record` service (started and stopped by the Record buttons) |
-   | 7 | Lets the web page's buttons run their fixed commands (`/etc/sudoers.d/bass`) |
-   | 8 | Points `mediamtx.yml` at `start-camera.sh` |
-   | 9 | Starts everything and prints the web address |
+   | 4 | Turns on SPI and the CAN driver, and creates the `bass-can` service (starts CAN at boot) |
+   | 5 | Creates the `bass` service (the web app, starts at boot) |
+   | 6 | Creates the `mediamtx` service (the camera stream, starts at boot) |
+   | 7 | Creates the `cam-record` service (started and stopped by the Record buttons) |
+   | 8 | Lets the web page's buttons run their fixed commands (`/etc/sudoers.d/bass`) |
+   | 9 | Points `mediamtx.yml` at `start-camera.sh` |
+   | 10 | Starts everything and prints the web address |
 
-4. When it asks **"Reboot now? (y/N)"**, type `y`. The camera and UART changes need a reboot.
+4. When it asks **"Reboot now? (y/N)"**, type `y`. The camera, UART and CAN changes need a reboot.
 
 You can close the terminal now. From here on, everything is done from the web page.
 
@@ -115,7 +138,15 @@ You can close the terminal now. From here on, everything is done from the web pa
    flashing before you unplug or switch off the battery. Pulling power without this can corrupt the SD card.
 
 The **System** row also has *Restart Camera*, *Restart App* (the page reloads by itself),
-*Reboot Pi*, and a log viewer (`bass`, `mediamtx`, `cam-record`).
+*Reboot Pi*, and a log viewer (`bass`, `mediamtx`, `cam-record`, `bass-can`).
+
+### Fish Lite PCB (CAN)
+The **IMU 2** panel shows the PCB's acceleration, gyro and orientation. At boot the Pi listens at 1M, 500k,
+250k and 125k bit/s until it hears the PCB, so the PCB can be switched on before or after the Pi.
+
+To fix the bitrate, or to choose a PCB when there are several on the bus, edit `/etc/default/bass-can` over SSH
+(`sudo nano /etc/default/bass-can`) and reboot. To print the raw readings over SSH, run
+`python3 ~/BASS/read_imu.py`.
 
 ### Recordings
 Recordings are saved on the Pi in `~/BASS/recordings/` as 5-minute `.mkv` files. Download or delete
@@ -141,6 +172,9 @@ instead.
 | Camera *not publishing* | Ribbon seated the right way round? Press *Restart Camera*, then *Show Log* → `mediamtx`. |
 | Ultrasonic shows `0 mm` | Normal in air. The SEN0598 only gets an echo underwater. |
 | Ultrasonic *offline* / *no reply* | Check the TX/RX wires aren't swapped, and that `setup.sh` was run and the Pi rebooted (it enables the UART). |
+| Fish Lite: *CAN converter not found* | The Pi can't talk to the BFF. Check its 3V, GND, SCK, MOSI, MISO and A3 wires, and that `setup.sh` was run, then reboot. |
+| Fish Lite: *searching for the bitrate* | No data at any bitrate. Is the PCB powered? Check the BFF's INT jumper is soldered, its A0 and 5V wires, CAN H/L not swapped, and the 60 Ω termination (section 2). |
+| Fish Lite: *can0 up* but no data | If it never worked: the bitrate is right but no IMU reports arrive, so check `CAN_NODE` in `/etc/default/bass-can`. If it stopped: check the PCB's power and CAN wires. |
 | Button says *sudo refused* | Run `./setup.sh` again (it installs `/etc/sudoers.d/bass`). |
 | *Start recording failed* | Show Log → `cam-record`. The camera stream has to be live first. |
 | `mediamtx` won't start at all | The included binary is 32-bit ARM. Replace it with the 64-bit one: `cd ~/BASS && tar -xzf mediamtx_v1.7.0_linux_arm64v8.tar.gz mediamtx`, then reboot. |
@@ -162,6 +196,8 @@ also included. See [tests/README.md](tests/README.md).
 |---|---|
 | [my_app.py](my_app.py) | The web app: GUI, pre-flight panel, servo gait loop, battery, recording API |
 | [sensors.py](sensors.py), [bmi270_config.py](bmi270_config.py) | IMU, flex sensor and ultrasonic drivers |
+| [can_imu.py](can_imu.py), [read_imu.py](read_imu.py) | Fish Lite PCB over CAN: the web app's reader, and the decoder (also a command-line viewer) |
+| [can-up.sh](can-up.sh) | Finds the CAN bitrate and starts `can0` at boot |
 | [setup.sh](setup.sh) | One-time Pi setup (section 4) |
 | [start-camera.sh](start-camera.sh), [mediamtx.yml](mediamtx.yml), `mediamtx` | Camera capture and streaming |
 | [tests/](tests/) | Simulation, servo sweep and Arduino tests |

@@ -285,8 +285,8 @@ def preflight():
 
 check("preflight needs the token", client.get("/api/preflight").status_code == 401)
 j, c = preflight()
-check("preflight lists all 8 checks",
-      set(c) == {"servo", "battery", "imu", "flex", "sonar", "camera_service", "camera_stream", "disk"}, sorted(c))
+check("preflight lists all 9 checks",
+      set(c) == {"servo", "battery", "imu", "flex", "sonar", "can", "camera_service", "camera_stream", "disk"}, sorted(c))
 check("servo, battery, IMU, flex all OK with every fake chip present",
       all(c[k]["ok"] for k in ("servo", "battery", "imu", "flex")), {k: c[k]["detail"] for k in c})
 check("battery detail shows 3.70 V", "3.70 V" in c["battery"]["detail"], c["battery"]["detail"])
