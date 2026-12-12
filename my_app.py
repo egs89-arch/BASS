@@ -62,14 +62,13 @@ def camera_stream_ready():
         return False, "MediaMTX not answering"
 
 # --- GLOBAL DATA STRUCTURES ---
-# imu1, bend and sonar are filled by sensors.py; imu2 and can by can_imu.py (Fish Lite PCB).
-# The magnetometer fields stay static (neither IMU sends one) so the frontend JS doesn't crash
+# imu1, bend and sonar are filled by sensors.py; pcbs by can_imu.py (one entry per Fish Lite PCB).
+# The magnetometer fields stay static (the BMI270 has none) so the frontend JS doesn't crash
 telemetry_data = {
     "imu1": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "accX": 0.0, "accY": 0.0, "accZ": 0.0, "gyrX": 0.0, "gyrY": 0.0, "gyrZ": 0.0, "magX": 0.0, "magY": 0.0, "magZ": 0.0, "temp": 0.0},
-    "imu2": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "accX": 0.0, "accY": 0.0, "accZ": 0.0, "gyrX": 0.0, "gyrY": 0.0, "gyrZ": 0.0, "magX": 0.0, "magY": 0.0, "magZ": 0.0, "temp": 0.0},
     "bend": {"sensor1": 512, "sensor2": 512},
     "sonar": {"distance_mm": 0, "status": "offline"},
-    "can": {"status": "offline", "node": None, "detail": "starting"},
+    "pcbs": [],
     "battery": {"voltage": "N/A", "percent": "N/A"},
     "servos": {"servo1_pos": 90, "servo2_pos": 90, "servo3_pos": 90}
 }
@@ -99,6 +98,7 @@ ina219 = None
 
 sensors = Sensors(i2c)
 can_imu = CanImu()
+can_imu.update(telemetry_data)
 
 # CHANGED: battery voltage range now depends on which UPS board is found.
 # Target board is the Pi Zero 2 W with the UPS HAT (C): one LiPo cell, 3.2-4.2 V, at 0x43.
@@ -199,7 +199,7 @@ thread.start()
 # --- FLASK ROUTES ---
 @app.route('/')
 def index():
-    return render_template_string(HTML_TEMPLATE, rec_dir=REC_DIR)
+    return render_template_string(HTML_TEMPLATE, rec_dir=REC_DIR, nodes=can_imu.nodes)
 
 @app.route('/api/telemetry', methods=['GET'])
 def get_telemetry():
@@ -305,8 +305,8 @@ def preflight():
     sonar = telemetry_data["sonar"]
     add("sonar", "Ultrasonic (SEN0598)", sonar["status"] == "ok",
         f"{sonar['distance_mm']} mm" if sonar["status"] == "ok" else sonar["status"])
-    can_state = telemetry_data["can"]
-    add("can", "Fish Lite PCB (CAN)", can_state["status"] == "ok", can_state["detail"])
+    for pcb in telemetry_data["pcbs"]:
+        add(f"can{pcb['node']}", f"Fish Lite PCB {pcb['node']} (CAN)", pcb["status"] == "ok", pcb["detail"])
     svc_ok, svc_out = run_cmd(["systemctl", "is-active", "mediamtx"], timeout=3)
     add("camera_service", "Camera service (mediamtx)", svc_ok, svc_out or ("active" if svc_ok else "not running"))
     add("camera_stream", "Camera stream", *camera_stream_ready())
@@ -513,23 +513,25 @@ HTML_TEMPLATE = """
                 <div>
                     <div class="scene">
                         <div class="cube" id="cube1">
-                            <div class="cube__face cube__face--front">IMU 1</div><div class="cube__face cube__face--back"></div>
+                            <div class="cube__face cube__face--front">BMI270</div><div class="cube__face cube__face--back"></div>
                             <div class="cube__face cube__face--right"></div><div class="cube__face cube__face--left"></div>
                             <div class="cube__face cube__face--top"></div><div class="cube__face cube__face--bottom"></div>
                         </div>
                     </div>
-                    <div class="imu-label">Node 1 (BMI270)</div>
+                    <div class="imu-label">BMI270 (on the Pi)</div>
                 </div>
+                {% for n in nodes %}
                 <div>
                     <div class="scene">
-                        <div class="cube" id="cube2">
-                            <div class="cube__face cube__face--front">IMU 2</div><div class="cube__face cube__face--back"></div>
+                        <div class="cube" id="pcb{{ n }}_cube">
+                            <div class="cube__face cube__face--front">PCB {{ n }}</div><div class="cube__face cube__face--back"></div>
                             <div class="cube__face cube__face--right"></div><div class="cube__face cube__face--left"></div>
                             <div class="cube__face cube__face--top"></div><div class="cube__face cube__face--bottom"></div>
                         </div>
                     </div>
-                    <div class="imu-label" id="imu2_label">Fish Lite (offline)</div>
+                    <div class="imu-label" id="pcb{{ n }}_label">Fish Lite {{ n }}</div>
                 </div>
+                {% endfor %}
                 <div>
                     <div class="compass-wrapper" style="margin:0; height:100px;">
                         <div class="compass-circle"><div class="compass-needle" id="mag_needle"></div></div>
@@ -540,26 +542,28 @@ HTML_TEMPLATE = """
 
             <h2>Real-time Acceleration Trace</h2>
             <div style="font-family:monospace; font-size:12px; margin-bottom:5px;">
-                <strong>IMU 1 (Solid):</strong> <span style="color:#FF0000; font-weight:bold;">X</span> | <span style="color:#00A000; font-weight:bold;">Y</span> | <span style="color:#0000FF; font-weight:bold;">Z</span><br>
-                <strong>IMU 2 (Dashed):</strong> <span style="color:#FF8888; font-weight:bold;">X</span> | <span style="color:#33CC33; font-weight:bold;">Y</span> | <span style="color:#8888FF; font-weight:bold;">Z</span>
+                <strong>BMI270 (solid):</strong> <span style="color:#FF0000; font-weight:bold;">X</span> | <span style="color:#00A000; font-weight:bold;">Y</span> | <span style="color:#0000FF; font-weight:bold;">Z</span>
+                {% for n in nodes %}<br><strong>Fish Lite {{ n }} ({{ ['dashed', 'dotted', 'dash-dot'][loop.index0 % 3] }}):</strong> <span style="color:#FF8888; font-weight:bold;">X</span> | <span style="color:#33CC33; font-weight:bold;">Y</span> | <span style="color:#8888FF; font-weight:bold;">Z</span>{% endfor %}
             </div>
             <canvas id="accelCanvas" style="height: 120px;"></canvas>
 
             <table>
-                <tr><th colspan="4">IMU 1 Data Stream (BMI270) | Temp: <span id="t1_temp">0.0</span>&deg;C</th></tr>
+                <tr><th colspan="4">BMI270 Data Stream | Temp: <span id="t1_temp">0.0</span>&deg;C</th></tr>
                 <tr><th>Vector</th><th>X</th><th>Y</th><th>Z</th></tr>
                 <tr><td class="row-label">Accel (m/s&sup2;)</td><td id="t1_ax">0</td><td id="t1_ay">0</td><td id="t1_az">0</td></tr>
                 <tr><td class="row-label">Gyro (dps)</td><td id="t1_gx">0</td><td id="t1_gy">0</td><td id="t1_gz">0</td></tr>
                 <tr><td class="row-label">Mag (none on BMI270)</td><td id="t1_mx">0</td><td id="t1_my">0</td><td id="t1_mz">0</td></tr>
             </table>
 
+            {% for n in nodes %}
             <table>
-                <tr><th colspan="4">IMU 2 Data Stream (Fish Lite, CAN) | <span id="t2_status">offline</span></th></tr>
+                <tr><th colspan="4">Fish Lite {{ n }} Data Stream (CAN) | <span id="pcb{{ n }}_status">offline</span></th></tr>
                 <tr><th>Vector</th><th>X</th><th>Y</th><th>Z</th></tr>
-                <tr><td class="row-label">Accel (m/s&sup2;)</td><td id="t2_ax">0</td><td id="t2_ay">0</td><td id="t2_az">0</td></tr>
-                <tr><td class="row-label">Gyro (dps)</td><td id="t2_gx">0</td><td id="t2_gy">0</td><td id="t2_gz">0</td></tr>
-                <tr><td class="row-label">Roll / Pitch / Yaw (&deg;)</td><td id="t2_roll">0</td><td id="t2_pitch">0</td><td id="t2_yaw">0</td></tr>
+                <tr><td class="row-label">Accel (m/s&sup2;)</td><td id="pcb{{ n }}_ax">0</td><td id="pcb{{ n }}_ay">0</td><td id="pcb{{ n }}_az">0</td></tr>
+                <tr><td class="row-label">Gyro (dps)</td><td id="pcb{{ n }}_gx">0</td><td id="pcb{{ n }}_gy">0</td><td id="pcb{{ n }}_gz">0</td></tr>
+                <tr><td class="row-label">Roll / Pitch / Yaw (&deg;)</td><td id="pcb{{ n }}_roll">0</td><td id="pcb{{ n }}_pitch">0</td><td id="pcb{{ n }}_yaw">0</td></tr>
             </table>
+            {% endfor %}
 
             <h2>Bend Sensor Deflection</h2>
             <div style="font-family:monospace; font-size:14px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
@@ -706,10 +710,9 @@ HTML_TEMPLATE = """
                 .then(response => response.json())
                 .then(data => {
                     latestData = data;
-                    const canOk = data.can.status === 'ok';    // null = gap in the trace
                     accelHistory.push({
-                        x1: data.imu1.accX, y1: data.imu1.accY, z1: data.imu1.accZ,
-                        x2: canOk ? data.imu2.accX : null, y2: canOk ? data.imu2.accY : null, z2: canOk ? data.imu2.accZ : null
+                        bmi: data.imu1,
+                        pcbs: data.pcbs.map(p => p.status === 'ok' ? p : null)    // null = gap in the trace
                     });
                     if (accelHistory.length > 100) accelHistory.shift();
                     sonarHistory.push(data.sonar.status === 'ok' ? data.sonar.distance_mm : null);
@@ -729,14 +732,15 @@ HTML_TEMPLATE = """
             document.getElementById('t1_my').innerText = latestData.imu1.magY.toFixed(1);
             document.getElementById('t1_mz').innerText = latestData.imu1.magZ.toFixed(1);
             document.getElementById('t1_temp').innerText = latestData.imu1.temp.toFixed(1);
-            const canOk = latestData.can.status === 'ok';
-            const t2 = { t2_ax: 'accX', t2_ay: 'accY', t2_az: 'accZ', t2_gx: 'gyrX', t2_gy: 'gyrY', t2_gz: 'gyrZ',
-                         t2_roll: 'roll', t2_pitch: 'pitch', t2_yaw: 'yaw' };
-            for (const id in t2) document.getElementById(id).innerText = canOk ? latestData.imu2[t2[id]].toFixed(1) : '--';
-            const canStatus = document.getElementById('t2_status');
-            canStatus.innerText = latestData.can.detail;
-            canStatus.style.color = canOk ? '#00A000' : '#A00000';
-            document.getElementById('imu2_label').innerText = canOk ? `Node ${latestData.can.node} (Fish Lite)` : `Fish Lite (${latestData.can.status})`;
+            for (const pcb of latestData.pcbs) {
+                const ok = pcb.status === 'ok', el = id => document.getElementById(`pcb${pcb.node}_${id}`);
+                const cells = { ax: 'accX', ay: 'accY', az: 'accZ', gx: 'gyrX', gy: 'gyrY', gz: 'gyrZ',
+                                roll: 'roll', pitch: 'pitch', yaw: 'yaw' };
+                for (const id in cells) el(id).innerText = ok ? pcb[cells[id]].toFixed(1) : '--';
+                el('status').innerText = pcb.detail;
+                el('status').style.color = ok ? '#00A000' : '#A00000';
+                el('label').innerText = `Fish Lite ${pcb.node}` + (ok ? '' : ` (${pcb.status})`);
+            }
             document.getElementById('b1_val').innerText = latestData.bend.sensor1;
             document.getElementById('b2_val').innerText = latestData.bend.sensor2;
             const sonar = latestData.sonar;
@@ -763,7 +767,9 @@ HTML_TEMPLATE = """
             let timeVar = performance.now() / 1000;
             if (latestData) {
                 document.getElementById('cube1').style.transform = `translateZ(-50px) rotateX(${-latestData.imu1.pitch}deg) rotateY(${latestData.imu1.yaw}deg) rotateZ(${latestData.imu1.roll}deg)`;
-                document.getElementById('cube2').style.transform = `translateZ(-50px) rotateX(${-latestData.imu2.pitch}deg) rotateY(${latestData.imu2.yaw}deg) rotateZ(${latestData.imu2.roll}deg)`;
+                for (const p of latestData.pcbs) {
+                    document.getElementById(`pcb${p.node}_cube`).style.transform = `translateZ(-50px) rotateX(${-p.pitch}deg) rotateY(${p.yaw}deg) rotateZ(${p.roll}deg)`;
+                }
                 let magHeading = Math.atan2(latestData.imu1.magY, latestData.imu1.magX) * (180 / Math.PI);
                 let displayHeading = (magHeading + 360) % 360;
                 document.getElementById('mag_needle').style.transform = `rotate(${magHeading + 90}deg)`;
@@ -851,22 +857,24 @@ HTML_TEMPLATE = """
             if (accelHistory.length < 2) return;
             const maxG = 10.0;
             const stepX = cvs.width / 100;
-            const drawLine = (axis, color, isDashed) => {
+            const drawLine = (pick, axis, color, dash) => {    // pick: history entry -> that board's readings
                 ctx.strokeStyle = color; ctx.lineWidth = 2;
-                if (isDashed) ctx.setLineDash([5, 5]); else ctx.setLineDash([]);
+                ctx.setLineDash(dash);
                 ctx.beginPath();
                 let penDown = false;
                 for(let i=0; i<accelHistory.length; i++) {
-                    const v = accelHistory[i][axis];
-                    if (v === null) { penDown = false; continue; }
-                    let y = midY - ((v / maxG) * midY);
+                    const board = pick(accelHistory[i]);
+                    if (!board) { penDown = false; continue; }
+                    let y = midY - ((board[axis] / maxG) * midY);
                     if (!penDown) { ctx.moveTo(i * stepX, y); penDown = true; } else ctx.lineTo(i * stepX, y);
                 }
                 ctx.stroke();
                 ctx.setLineDash([]);
             };
-            drawLine('x1', '#FF0000', false); drawLine('y1', '#00A000', false); drawLine('z1', '#0000FF', false);
-            drawLine('x2', '#FF8888', true); drawLine('y2', '#33CC33', true); drawLine('z2', '#8888FF', true);
+            const drawBoard = (pick, colors, dash) => ['accX', 'accY', 'accZ'].forEach((axis, i) => drawLine(pick, axis, colors[i], dash));
+            drawBoard(h => h.bmi, ['#FF0000', '#00A000', '#0000FF'], []);
+            const dashes = [[7, 4], [2, 3], [8, 3, 2, 3]];    // same order as the legend
+            latestData.pcbs.forEach((_, n) => drawBoard(h => h.pcbs[n], ['#FF8888', '#33CC33', '#8888FF'], dashes[n % 3]));
         }
 
         function drawBodyWave(timeVar) {
@@ -1171,7 +1179,7 @@ HTML_TEMPLATE = """
                 if (!c.ok) {
                     const cam = PF_CAMERA_CHECKS.includes(c.id);
                     if (cam) fix.appendChild(pfButton('Restart Camera', () => sysAction('restart-camera')));
-                    fix.appendChild(pfButton('Show Log', () => showLog(cam ? 'mediamtx' : c.id === 'can' ? 'bass-can' : 'bass')));
+                    fix.appendChild(pfButton('Show Log', () => showLog(cam ? 'mediamtx' : c.id.startsWith('can') ? 'bass-can' : 'bass')));
                 }
                 tr.appendChild(fix);
                 tb.appendChild(tr);

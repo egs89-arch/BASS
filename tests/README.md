@@ -15,7 +15,7 @@ pip install flask adafruit-circuitpython-ads1x15 adafruit-circuitpython-busdevic
 python tests/simulation/test_app_sensors.py          # IMU, flex sensors, battery, servo loop, pre-flight panel (47 checks)
 python tests/simulation/test_ultrasonic.py           # ultrasonic sensor (19 checks)
 python tests/simulation/test_ultrasonic.py nopyserial  # app still runs without pyserial (6 checks)
-python tests/simulation/test_can_imu.py              # Fish Lite PCB on a virtual CAN bus
+python tests/simulation/test_can_imu.py              # two Fish Lite PCBs on a virtual CAN bus
 bash tests/simulation/test_can_up.sh                 # CAN bitrate search with fake CAN tools (Git Bash on Windows)
 ```
 Each prints `PASS`/`FAIL` per check and `RESULT: ALL PASSED` at the end.

@@ -86,13 +86,13 @@ fi
 # Keep the settings if they were edited
 if [ ! -f "$CAN_DEFAULTS" ]; then
     sudo tee "$CAN_DEFAULTS" > /dev/null << 'EOF'
-# Fish Lite PCB over CAN. Reboot after changing anything here.
+# Fish Lite PCBs over CAN. Reboot after changing anything here.
 
 # auto = find the bitrate by listening, or a fixed one such as 1000000, 500000, 250000
 CAN_BITRATE=auto
 
-# Which PCB the web page shows, 1-15. Empty = the first one heard
-CAN_NODE=
+# Node numbers (1-15) of the PCBs the web page shows
+CAN_NODES=1,2
 EOF
 fi
 sudo install -m 0755 -o root -g root "$REPO_DIR/can-up.sh" /usr/local/sbin/bass-can-up

@@ -2,7 +2,7 @@
 
 Control and telemetry for the BASS eel robot. It runs on a Raspberry Pi Zero 2 W: servos on a PCA9685,
 a BMI270 IMU, two flex sensors, a SEN0598 ultrasonic sensor, a UPS battery HAT, the Pi camera and the
-Fish Lite PCB's IMU over CAN.
+Fish Lite PCBs' IMUs over CAN.
 Everything is run from a web page. After the one-time setup below, a normal run needs only a browser.
 
 - **Web GUI:** `http://<pi>:5051`: pre-flight setup, telemetry, gait controls, camera, recordings
@@ -20,7 +20,7 @@ Everything is run from a web page. After the one-time setup below, a normal run 
 | BMI270 IMU breakout | I2C `0x68` |
 | ADS1115 ADC + 2 flex sensors + 2 fixed resistors | I2C `0x48` |
 | DFRobot SEN0598 ultrasonic sensor | UART |
-| Fish Lite PCB + Adafruit CAN Bus BFF (product 5877) | CAN. The BFF is wired to the Pi's SPI pins |
+| Fish Lite PCBs (nodes 1 and 2) + Adafruit CAN Bus BFF (product 5877) | CAN. The BFF is wired to the Pi's SPI pins |
 | Raspberry Pi camera + **Zero** camera ribbon (the narrow connector) | |
 | A laptop on the same Wi-Fi network | To flash the SD card and open the web page |
 
@@ -63,6 +63,8 @@ The BFF is made to stack on a QT Py, so solder wires to its pads. Wire it with t
 - **3-pin plug to the PCB:** GND, CAN H, CAN L, in that order. Connect all three.
 - **Termination:** a CAN bus needs a 120 Ω resistor at each end. The BFF's is already on (cut its *Trm* jumper
   only if the BFF isn't at an end). With everything off, CAN H to CAN L should measure about 60 Ω.
+- **Several PCBs:** chain them all on the same CAN H, CAN L and GND wires. Each needs its own node number,
+  set in its firmware. Only the two ends of the chain get a resistor (about 40 Ω means there is one too many).
 
 To test the IMU, flex sensors or ultrasonic sensor on their own (no Pi), see
 [tests/arduino/README.md](tests/arduino/README.md).
@@ -140,12 +142,13 @@ You can close the terminal now. From here on, everything is done from the web pa
 The **System** row also has *Restart Camera*, *Restart App* (the page reloads by itself),
 *Reboot Pi*, and a log viewer (`bass`, `mediamtx`, `cam-record`, `bass-can`).
 
-### Fish Lite PCB (CAN)
-The **IMU 2** panel shows the PCB's acceleration, gyro and orientation. At boot the Pi listens at 500k, 1M,
-250k and 125k bit/s until it hears the PCB's IMU messages, so the PCB can be switched on before or after the Pi.
+### Fish Lite PCBs (CAN)
+Each PCB has its own panel and System Check row with its acceleration, gyro and orientation. At boot the Pi
+listens at 500k, 1M, 250k and 125k bit/s until it hears a PCB's IMU messages, so the PCBs can be switched on
+before or after the Pi.
 The Fish Lite V0.5 runs at 500k.
 
-To fix the bitrate, or to choose a PCB when there are several on the bus, edit `/etc/default/bass-can` over SSH
+To fix the bitrate, or to change which PCBs are shown (`CAN_NODES=1,2`), edit `/etc/default/bass-can` over SSH
 (`sudo nano /etc/default/bass-can`) and reboot. To print the raw readings over SSH, run
 `python3 ~/BASS/read_imu.py`.
 
@@ -175,7 +178,7 @@ instead.
 | Ultrasonic *offline* / *no reply* | Check the TX/RX wires aren't swapped, and that `setup.sh` was run and the Pi rebooted (it enables the UART). |
 | Fish Lite: *CAN converter not found* | The Pi can't talk to the BFF. Check its 3V, GND, SCK, MOSI, MISO and A3 connections, and solder any that are only pushed in. The Pi retries every few seconds, so no reboot is needed. If it stays like this with good wiring, cut the Pi's power completely and start again. If it says *driver not loaded*, run `setup.sh` and reboot. |
 | Fish Lite: *searching for the bitrate* | No IMU messages at any bitrate. Is the PCB powered? Check the BFF's INT jumper is soldered, its A0 and 5V wires, CAN H/L not swapped, and the 60 Ω termination (section 2). If `candump can0` shows other messages, set `CAN_BITRATE=500000` in `/etc/default/bass-can` and reboot. |
-| Fish Lite: *can0 up* but no data | If it never worked: the bitrate is right but no IMU reports arrive, so check `CAN_NODE` in `/etc/default/bass-can`. If it stopped: check the PCB's power and CAN wires. |
+| Fish Lite: *can0 up* but no data | If it never worked: the bitrate is right but no IMU reports arrive, so check the PCB's node number is in `CAN_NODES` (the row names any other node it hears), and that no two PCBs share a number. If it stopped: check the PCB's power and CAN wires. |
 | Button says *sudo refused* | Run `./setup.sh` again (it installs `/etc/sudoers.d/bass`). |
 | *Start recording failed* | Show Log → `cam-record`. The camera stream has to be live first. |
 | `mediamtx` won't start at all | The included binary is 32-bit ARM. Replace it with the 64-bit one: `cd ~/BASS && tar -xzf mediamtx_v1.7.0_linux_arm64v8.tar.gz mediamtx`, then reboot. |
@@ -197,7 +200,7 @@ also included. See [tests/README.md](tests/README.md).
 |---|---|
 | [my_app.py](my_app.py) | The web app: GUI, pre-flight panel, servo gait loop, battery, recording API |
 | [sensors.py](sensors.py), [bmi270_config.py](bmi270_config.py) | IMU, flex sensor and ultrasonic drivers |
-| [can_imu.py](can_imu.py), [read_imu.py](read_imu.py) | Fish Lite PCB over CAN: the web app's reader, and the decoder (also a command-line viewer) |
+| [can_imu.py](can_imu.py), [read_imu.py](read_imu.py) | Fish Lite PCBs over CAN: the web app's reader, and the decoder (also a command-line viewer) |
 | [can-up.sh](can-up.sh) | Finds the CAN bitrate and starts `can0` at boot |
 | [setup.sh](setup.sh) | One-time Pi setup (section 4) |
 | [start-camera.sh](start-camera.sh), [mediamtx.yml](mediamtx.yml), `mediamtx` | Camera capture and streaming |

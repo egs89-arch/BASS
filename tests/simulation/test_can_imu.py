@@ -1,4 +1,4 @@
-"""Checks the Fish Lite PCB path: CAN frames on python-can's virtual bus -> can_imu.py -> my_app.py.
+"""Checks the Fish Lite PCBs' path: CAN frames on python-can's virtual bus -> can_imu.py -> my_app.py.
 
 Run:  python tests/simulation/test_can_imu.py
 """
@@ -35,7 +35,7 @@ module("adafruit_motor", servo=module("adafruit_motor.servo", Servo=missing))
 module("adafruit_ina219", INA219=missing)
 module("serial", Serial=missing)
 
-os.environ.pop("CAN_NODE", None)
+os.environ.pop("CAN_NODES", None)
 import can_imu
 import my_app
 
@@ -60,9 +60,10 @@ def send_all(node, ax=0):
 
 client = my_app.app.test_client()
 def telem(): return client.get("/api/telemetry").get_json()
-def can_row():
+def pcb_row(node): return next(p for p in telem()["pcbs"] if p["node"] == node)
+def checks():
     j = client.get("/api/preflight", headers={"X-API-Token": my_app.TOKEN}).get_json()
-    return next(c for c in j["checks"] if c["id"] == "can")
+    return {c["id"]: c for c in j["checks"]}
 def near(a, b, tol=0.02): return abs(a - b) < tol
 
 
@@ -79,77 +80,89 @@ section("2) no converter")
 with open(STATE, "w") as f: f.write("converter not answering, check its wiring (retrying)\n")
 my_app.can_imu = new_reader()
 time.sleep(0.3)
-row = can_row()
-check("System Check warns, names the converter, not required",
-      not row["ok"] and not row["required"] and "converter not found" in row["detail"]
-      and "check its wiring" in row["detail"], row["detail"])
+c = checks()
+check("one System Check row per PCB, nodes 1 and 2 by default", [k for k in c if k.startswith("can")] == ["can1", "can2"], list(c))
+for row in (c["can1"], c["can2"]):
+    check(f"{row['label']}: warns, names the converter, not required",
+          not row["ok"] and not row["required"] and "converter not found" in row["detail"]
+          and "check its wiring" in row["detail"], row["detail"])
 
-section("3) converter there, PCB silent")
+section("3) converter there, both PCBs silent")
 os.mkdir(IFACE)
 with open(STATE, "w") as f: f.write("can0 up at 500000 bit/s\n")
 time.sleep(can_imu.RETRY_S + 0.5)
-t = telem()
-check("status is no data", t["can"]["status"] == "no data", t["can"])
-check("detail shows the bitrate", "500000" in t["can"]["detail"])
+check("both show no data and the bitrate",
+      all(p["status"] == "no data" and "500000" in p["detail"] for p in telem()["pcbs"]), pcb_row(1)["detail"])
 
-section("4) PCB sending")
-send_all(3, ax=250)
+section("4) both sending")
+send_all(1, ax=100); send_all(2, ax=250)
 time.sleep(0.3)
-t = telem(); imu = t["imu2"]
-check("status ok, node 3 picked", t["can"]["status"] == "ok" and t["can"]["node"] == 3, t["can"])
-check("accel in m/s^2", near(imu["accX"], 2.5) and near(imu["accY"], -1.23) and near(imu["accZ"], 9.81))
-check("gyro converted to deg/s", near(imu["gyrX"], 57.296) and near(imu["gyrZ"], -28.648), imu["gyrX"])
-check("orientation", near(imu["roll"], 90) and near(imu["pitch"], 0) and near(imu["yaw"], 0), imu["roll"])
-check("IMU 1 untouched", t["imu1"]["accX"] == 0.0)
-send_all(3, ax=250)
-row = can_row()
-check("System Check row OK", row["ok"], row["detail"])
+one, two = pcb_row(1), pcb_row(2)
+check("both online", one["status"] == two["status"] == "ok", (one["detail"], two["detail"]))
+check("readings kept apart", near(one["accX"], 1.0) and near(two["accX"], 2.5), (one["accX"], two["accX"]))
+check("accel in m/s^2", near(two["accY"], -1.23) and near(two["accZ"], 9.81))
+check("gyro converted to deg/s", near(two["gyrX"], 57.296) and near(two["gyrZ"], -28.648), two["gyrX"])
+check("orientation", near(two["roll"], 90) and near(two["pitch"], 0) and near(two["yaw"], 0), two["roll"])
+check("BMI270 readings untouched", telem()["imu1"]["accX"] == 0.0)
+send_all(1, ax=100); send_all(2, ax=250)
+c = checks()
+check("System Check rows OK", c["can1"]["ok"] and c["can2"]["ok"])
 
-section("5) other traffic")
-send_all(5, ax=9999)
-send(0x500, 3, ">hhh", 1, 2, 3)
-send(0x200, 3, ">hh", 1, 2)
-pcb.send(can.Message(arbitration_id=0x203, data=bytes(6), is_extended_id=True))
-send(0x400, 3, ">hhhh", 0, 0, 0, 0)
+section("5) traffic that must not change anything")
+send(0x500, 2, ">hhh", 1, 2, 3)
+send(0x200, 2, ">hh", 1, 2)
+pcb.send(can.Message(arbitration_id=0x202, data=bytes(6), is_extended_id=True))
+send(0x400, 2, ">hhhh", 0, 0, 0, 0)
 time.sleep(0.3)
-imu = telem()["imu2"]
-check("other nodes, IDs, lengths and an empty quaternion change nothing",
-      near(imu["accX"], 2.5) and near(imu["roll"], 90), (imu["accX"], round(imu["roll"], 2)))
+two = pcb_row(2)
+check("other IDs, lengths and an empty quaternion", near(two["accX"], 2.5) and near(two["roll"], 90), (two["accX"], round(two["roll"], 2)))
 
-section("6) PCB unplugged, then back")
-time.sleep(can_imu.STALE_S + 0.3)
-check("goes to no data", telem()["can"]["status"] == "no data", telem()["can"]["detail"])
-send_all(3, ax=100)
+section("6) one PCB unplugged while the other keeps going")
+for _ in range(15):
+    send_all(2, ax=300); time.sleep(0.1)
+time.sleep(0.05)
+one, two = pcb_row(1), pcb_row(2)
+check("node 1 goes to no data", one["status"] == "no data", one["detail"])
+check("node 2 is unaffected", two["status"] == "ok" and near(two["accX"], 3.0), two["detail"])
+send_all(1, ax=150)
 time.sleep(0.3)
-check("comes back by itself", telem()["can"]["status"] == "ok" and near(telem()["imu2"]["accX"], 1.0))
+check("node 1 comes back by itself", pcb_row(1)["status"] == "ok" and near(pcb_row(1)["accX"], 1.5))
 
 section("7) can0 goes down and comes back")
 FAIL_OPEN[0] = True
 my_app.can_imu = new_reader()
 time.sleep(0.5)
-check("app keeps answering", telem()["can"]["status"] == "no data")
+check("app keeps answering", pcb_row(1)["status"] == "no data")
 FAIL_OPEN[0] = False
 time.sleep(can_imu.RETRY_S + 0.5)
-send_all(4)
+send_all(1); send_all(2)
 time.sleep(0.3)
-check("reconnects", telem()["can"]["status"] == "ok" and telem()["can"]["node"] == 4, telem()["can"])
+check("both reconnect", pcb_row(1)["status"] == pcb_row(2)["status"] == "ok")
 
-section("8) CAN_NODE setting")
-for text, want in (("5", 5), (" 12 ", 12), ("", None), ("0", None), ("16", None), ("abc", None)):
-    os.environ["CAN_NODE"] = text
-    check(f"CAN_NODE={text!r} -> {want}", can_imu.node_from_env() == want)
-os.environ["CAN_NODE"] = "5"
+section("8) a PCB with a number that isn't listed")
 my_app.can_imu = new_reader()
 time.sleep(0.3)
-send_all(3, ax=300); send_all(5, ax=500)
+send_all(2); send_all(7, ax=999)
 time.sleep(0.3)
-check("only node 5 is shown", telem()["can"]["node"] == 5 and near(telem()["imu2"]["accX"], 5.0), telem()["imu2"]["accX"])
+check("missing node 1 points at it", "hearing node 7" in pcb_row(1)["detail"], pcb_row(1)["detail"])
+check("node 2 is fine and 7 isn't shown", pcb_row(2)["status"] == "ok" and len(telem()["pcbs"]) == 2)
 
-section("9) python-can not installed")
+section("9) CAN_NODES setting")
+for text, want in (("1,2", [1, 2]), ("2", [2]), (" 3, 1 ,3 ", [3, 1]), ("1,16,abc,0", [1]), ("", [1, 2]), ("x", [1, 2])):
+    os.environ["CAN_NODES"] = text
+    check(f"CAN_NODES={text!r} -> {want}", can_imu.nodes_from_env() == want)
+os.environ["CAN_NODES"] = "1,2,3"
+my_app.can_imu = new_reader()
+time.sleep(0.3)
+html = client.get("/").get_data(as_text=True)
+ids = ["cube", "label", "status", "ax", "ay", "az", "gx", "gy", "gz", "roll", "pitch", "yaw"]
+check("the page has a full panel for each of 3 nodes", all(html.count(f'id="pcb{n}_{i}"') == 1 for n in (1, 2, 3) for i in ids))
+
+section("10) python-can not installed")
 saved, can_imu.can = can_imu.can, None
 my_app.can_imu = new_reader()
 time.sleep(0.3)
-check("app runs and says so", "re-run setup.sh" in telem()["can"]["detail"], telem()["can"]["detail"])
+check("app runs and says so", "re-run setup.sh" in pcb_row(1)["detail"], pcb_row(1)["detail"])
 can_imu.can = saved
 
 print("\nRESULT: " + ("ALL PASSED" if not failures else f"{len(failures)} FAILED: {failures}"), flush=True)
