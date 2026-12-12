@@ -17,6 +17,7 @@ from adafruit_motor import servo
 from adafruit_ina219 import INA219
 from sensors import Sensors
 from can_imu import CanImu
+from can_servo import FishServos, ServoError
 
 app = Flask(__name__)
 
@@ -62,15 +63,17 @@ def camera_stream_ready():
         return False, "MediaMTX not answering"
 
 # --- GLOBAL DATA STRUCTURES ---
-# imu1, bend and sonar are filled by sensors.py; pcbs by can_imu.py (one entry per Fish Lite PCB).
+# imu1, bend and sonar are filled by sensors.py; pcbs by can_imu.py (one entry per Fish Lite PCB)
+# and pcb_servos by can_servo.py.
 # The magnetometer fields stay static (the BMI270 has none) so the frontend JS doesn't crash
 telemetry_data = {
     "imu1": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "accX": 0.0, "accY": 0.0, "accZ": 0.0, "gyrX": 0.0, "gyrY": 0.0, "gyrZ": 0.0, "magX": 0.0, "magY": 0.0, "magZ": 0.0, "temp": 0.0},
-    "bend": {"sensor1": 512, "sensor2": 512},
+    "bend": {"sensor1": 512, "sensor2": 512, "online": False},
     "sonar": {"distance_mm": 0, "status": "offline"},
     "pcbs": [],
+    "pcb_servos": {"running": [], "error": "", "swing": {}},
     "battery": {"voltage": "N/A", "percent": "N/A"},
-    "servos": {"servo1_pos": 90, "servo2_pos": 90, "servo3_pos": 90}
+    "servos": {"servo1_pos": 90, "servo2_pos": 90, "servo3_pos": 90, "driver": False}
 }
 
 # --- ANGUILLIFORM KINEMATICS ---
@@ -87,6 +90,17 @@ servo_params = {
     'S3': {'enabled': False, 'channel': 2, 'center': 90, 'x_L': 1.0, 'gain': 1.0}
 }
 
+GAIT_START = time.time()
+
+def gait_wave(x_L, servo_gain):
+    """Eq. 2 at body position x_L: (amplitude in degrees, current point in the stroke -1..1).
+    Shared by the PCA9685 servos and the Fish Lite PCBs' servos, so the body stays in step."""
+    env_val = 0.351 * math.sin(x_L - 1.796) + 0.359
+    amplitude = gait_params['amplitude'] * (env_val / 0.10972) * gait_params['gain'] * servo_gain
+    elapsed = time.time() - GAIT_START
+    phase = 2 * math.pi * ((x_L / gait_params['wavelength']) - (elapsed * gait_params['frequency']))
+    return amplitude, math.sin(phase)
+
 # --- DIRECT HARDWARE INITIALIZATION ---
 print("Initializing Hardware (Servos, Battery & Sensors)...")
 i2c = busio.I2C(board.SCL, board.SDA)
@@ -99,6 +113,8 @@ ina219 = None
 sensors = Sensors(i2c)
 can_imu = CanImu()
 can_imu.update(telemetry_data)
+pcb_servos = FishServos(can_imu, gait_wave)
+pcb_servos.update(telemetry_data)
 
 # CHANGED: battery voltage range now depends on which UPS board is found.
 # Target board is the Pi Zero 2 W with the UPS HAT (C): one LiPo cell, 3.2-4.2 V, at 0x43.
@@ -116,12 +132,9 @@ print("Hardware Ready. Starting server...")
 def hardware_loop():
     # CHANGED: batt_min/batt_max added so the loop can set the range for the detected UPS board
     global pca, servo_0, servo_1, servo_2, ina219, batt_min, batt_max
-    start_time = time.time()
     next_servo_retry = 0.0
 
     while True:
-        elapsed = time.time() - start_time
-
         # Retry the servo driver every 5 s without blocking the loop, so the battery and
         # sensors keep updating while the PCA9685 is unplugged or not answering
         if servo_0 is None and time.time() >= next_servo_retry:
@@ -164,24 +177,17 @@ def hardware_loop():
                 telemetry_data["battery"]["percent"] = "N/A"
 
         sensors.update(telemetry_data)
+        telemetry_data["bend"]["online"] = sensors.flex is not None
+        telemetry_data["servos"]["driver"] = servo_0 is not None
         can_imu.update(telemetry_data)
-
-        f = gait_params['frequency']
-        lam = gait_params['wavelength']
-        A_max = gait_params['amplitude']
-        gain = gait_params['gain']
+        pcb_servos.update(telemetry_data)
 
         for target, srv in [('S1', servo_0), ('S2', servo_1), ('S3', servo_2)]:
             if srv is not None:
                 params = servo_params[target]
                 if params['enabled']:
-                    x_L = params['x_L']
-                    env_val = 0.351 * math.sin(x_L - 1.796) + 0.359
-                    amplitude_multiplier = env_val / 0.10972
-                    s_gain = params.get('gain', 1.0)
-                    amp = A_max * amplitude_multiplier * gain * s_gain
-                    phase = 2 * math.pi * ((x_L / lam) - (elapsed * f))
-                    angle = params['center'] + (amp * math.sin(phase))
+                    amp, point = gait_wave(params['x_L'], params.get('gain', 1.0))
+                    angle = params['center'] + (amp * point)
                     angle = max(0, min(180, angle))
                     idx = int(servo_params[target]['channel']) + 1
                     telemetry_data["servos"][f"servo{idx}_pos"] = angle
@@ -199,7 +205,8 @@ thread.start()
 # --- FLASK ROUTES ---
 @app.route('/')
 def index():
-    return render_template_string(HTML_TEMPLATE, rec_dir=REC_DIR, nodes=can_imu.nodes)
+    return render_template_string(HTML_TEMPLATE, rec_dir=REC_DIR, nodes=can_imu.nodes,
+                                  pcb_settings=pcb_servos.settings)
 
 @app.route('/api/telemetry', methods=['GET'])
 def get_telemetry():
@@ -211,11 +218,11 @@ def send_command():
     command = data.get('command')
 
     if command == 'UPDATE_GAIT':
-        gait_params['amplitude'] = float(data['amplitude'])
-        gait_params['frequency'] = float(data['frequency'])
-        gait_params['wavelength'] = float(data['wavelength'])
-        if 'gain' in data:
-            gait_params['gain'] = float(data['gain'])
+        new = {key: float(data[key]) for key in ('amplitude', 'frequency', 'wavelength', 'gain') if key in data}
+        # These would stop the hardware loop (division by zero, sine of infinity)
+        if not all(math.isfinite(v) for v in new.values()) or new.get('wavelength', 1) <= 0:
+            return jsonify({"status": "error", "message": "invalid gait value"}), 400
+        gait_params.update(new)
         return jsonify({"status": "success"})
 
     elif command == 'UPDATE_SERVO_POS':
@@ -232,7 +239,11 @@ def send_command():
 
     elif command == 'CENTER_ALL':
         center_all()
-        return jsonify({"status": "success"})
+        return servo_reply(lambda: pcb_servos.center(online_pcbs()) if online_pcbs() else None)
+
+    elif command == 'STOP':
+        center_all()
+        return servo_reply(pcb_servos.stop)
 
     elif command == 'TOGGLE_POWER':
         target = data.get('target')
@@ -254,7 +265,7 @@ def send_command():
     return jsonify({"status": "error", "message": "Unknown command"}), 400
 
 def center_all():
-    """Disable the gait and park every servo at its center (STOP button, before reboot/shutdown)."""
+    """Disable the gait and park the PCA9685 servos at their centers."""
     for target in servo_params:
         servo_params[target]['enabled'] = False
     for target, srv in (('S1', servo_0), ('S2', servo_1), ('S3', servo_2)):
@@ -263,6 +274,40 @@ def center_all():
                 srv.angle = servo_params[target]['center']
             except Exception:
                 pass
+
+def online_pcbs():
+    return [p["node"] for p in telemetry_data["pcbs"] if p["status"] == "ok"]
+
+def servo_reply(action):
+    """Run a PCB servo command and report why it failed, if it did."""
+    try:
+        action()
+    except ServoError as e:
+        print(f"PCB servo command failed: {e}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+    return jsonify({"status": "success"})
+
+@app.route('/api/pcb/<action>', methods=['POST'])
+def pcb_action(action):
+    """Commands for the Fish Lite PCBs' servos: {"nodes": [1, 2]}, plus x_L / gain for "set"."""
+    check_auth()
+    data = request.get_json(silent=True) or {}
+    nodes = data.get("nodes")
+    if not isinstance(nodes, list) or not nodes or any(n not in can_imu.nodes for n in nodes):
+        return jsonify({"status": "error", "message": "unknown PCB"}), 400
+    nodes = sorted(set(nodes))
+    if action == "set":
+        try:
+            for n in nodes:
+                pcb_servos.set(n, data.get("x_L"), data.get("gain"))
+        except (TypeError, ValueError, ServoError) as e:
+            return jsonify({"status": "error", "message": str(e)}), 400
+        return jsonify({"status": "success"})
+    commands = {"center": pcb_servos.center, "zero": pcb_servos.zero, "start": pcb_servos.start,
+                "hold": pcb_servos.stop, "release": pcb_servos.release}
+    if action not in commands:
+        abort(404)
+    return servo_reply(lambda: commands[action](nodes))
 
 def cmd_reply(ok, output):
     return jsonify({"ok": ok, "output": output}), (200 if ok else 500)
@@ -285,14 +330,16 @@ def record_stop():
 
 @app.route('/api/preflight')
 def preflight():
-    """Everything the pre-flight panel's System Check shows. Only the servo driver is required."""
+    """Everything the pre-flight panel's System Check shows.
+    Only something to swim with is required: the servo driver or a Fish Lite PCB."""
     check_auth()
     checks = []
     def add(cid, label, ok, detail, required=False):
         checks.append({"id": cid, "label": label, "ok": bool(ok), "detail": detail, "required": required})
 
     add("servo", "Servo driver (PCA9685)", servo_0 is not None,
-        "online" if servo_0 is not None else "not answering on I2C 0x40", required=True)
+        "online" if servo_0 is not None else "not answering on I2C 0x40",
+        required=all(can_imu.problem(n) for n in can_imu.nodes))
     batt = telemetry_data["battery"]
     batt_ok = ina219 is not None and batt["voltage"] != "N/A"
     add("battery", "Battery monitor (INA219)", batt_ok,
@@ -333,6 +380,10 @@ def system_action(action):
     if not allowed:
         return cmd_reply(False, "sudo refused (re-run setup.sh to install /etc/sudoers.d/bass): " + out)
     center_all()
+    try:
+        pcb_servos.stop()
+    except ServoError as e:
+        print(e)        # still go ahead: without setpoints the PCBs hold by themselves
     if action in ("reboot", "shutdown"):
         run_cmd(["sudo", "-n", "systemctl", "stop", "cam-record"])    # close the recording file cleanly
     threading.Timer(0.5, lambda: subprocess.Popen(cmd)).start()
@@ -464,15 +515,15 @@ HTML_TEMPLATE = """
             </li>
             <li class="pf-step locked" id="pf2">
                 <div><span class="pf-mark" id="pf2_mark">2</span><strong>Center &amp; Align</strong></div>
-                <p>Parks all servos at center. Check the horns line up with the body.</p>
+                <p>Moves all servos to center. Check the horns line up with the body.</p>
                 <button onclick="pfCenter()">Center All Servos</button><br>
                 <label><input type="checkbox" id="pf_aligned" onchange="pfAlignChanged()"> Horns aligned</label><br>
                 <button id="pf2_next" onclick="pfGo(3)" disabled>Continue</button>
             </li>
             <li class="pf-step locked" id="pf3">
-                <div><span class="pf-mark" id="pf3_mark">3</span><strong>Tare Bend Sensors</strong></div>
-                <p>Hold the body straight, then tare so the bend plot reads zero.</p>
-                <button onclick="pfTare()">Tare Now</button>
+                <div><span class="pf-mark" id="pf3_mark">3</span><strong>Zero Sensors</strong></div>
+                <p>Hold the body straight and still, then zero the bend sensors and the PCBs' IMUs.</p>
+                <button onclick="pfTare()">Zero Now</button>
                 <p id="pf_tare_vals"></p>
             </li>
             <li class="pf-step locked" id="pf4">
@@ -483,7 +534,7 @@ HTML_TEMPLATE = """
             </li>
             <li class="pf-step locked" id="pf5">
                 <div><span class="pf-mark" id="pf5_mark">5</span><strong>Swim</strong></div>
-                <p>Turns on S1&ndash;S3 with the gait settings below.</p>
+                <p>Starts all servos with the gait settings below.</p>
                 <button class="btn-on" onclick="pfSwim()" style="font-weight:bold;">Start Swimming</button>
                 <p id="pf_running" style="display:none; color:#00A000; font-weight:bold;">Running. Press STOP to end.</p>
             </li>
@@ -562,13 +613,16 @@ HTML_TEMPLATE = """
                 <tr><td class="row-label">Accel (m/s&sup2;)</td><td id="pcb{{ n }}_ax">0</td><td id="pcb{{ n }}_ay">0</td><td id="pcb{{ n }}_az">0</td></tr>
                 <tr><td class="row-label">Gyro (dps)</td><td id="pcb{{ n }}_gx">0</td><td id="pcb{{ n }}_gy">0</td><td id="pcb{{ n }}_gz">0</td></tr>
                 <tr><td class="row-label">Roll / Pitch / Yaw (&deg;)</td><td id="pcb{{ n }}_roll">0</td><td id="pcb{{ n }}_pitch">0</td><td id="pcb{{ n }}_yaw">0</td></tr>
+                <tr><td class="row-label">Bend (raw / neutral / change)</td><td id="pcb{{ n }}_bend_raw">--</td><td id="pcb{{ n }}_bend_neutral">--</td><td id="pcb{{ n }}_bend_change">--</td></tr>
+                <tr><td class="row-label">Temperature / Humidity</td><td id="pcb{{ n }}_temp">--</td><td id="pcb{{ n }}_hum">--</td><td></td></tr>
+                <tr><td class="row-label">Servo (state / target / output)</td><td id="pcb{{ n }}_srv_state">--</td><td id="pcb{{ n }}_srv_target">--</td><td id="pcb{{ n }}_srv_out">--</td></tr>
             </table>
             {% endfor %}
 
             <h2>Bend Sensor Deflection</h2>
             <div style="font-family:monospace; font-size:14px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
-                <div>S1 ADC: <span id="b1_val">0</span> | S2 ADC: <span id="b2_val">0</span></div>
-                <button onclick="tareBend()" style="padding: 2px 8px; font-size:12px;">Set Center (Tare)</button>
+                <div><span id="bend_src">Pi sensors</span>: <span id="b1_val">0</span> | <span id="b2_val">0</span></div>
+                <button onclick="tareClicked()" style="padding: 2px 8px; font-size:12px;">Set Center (Tare)</button>
             </div>
             <div class="slider-row" style="font-size:12px; margin: 5px 0;">
                 <label style="width: 100px;">Pos Sensitivity</label>
@@ -692,7 +746,33 @@ HTML_TEMPLATE = """
                 </div>
             </div>
 
-            <h3 style="font-size:14px; margin-bottom:5px; border-bottom: 1px solid #CCC; padding-bottom:3px;">PWM Signal (50Hz / 20ms Period)</h3>
+            {% for n in nodes %}
+            <div class="control-group">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <strong>Fish Lite {{ n }} servo (CAN)</strong>
+                    <button id="pcb{{ n }}_run_btn" class="btn-off" onclick="pcbToggle({{ n }})">Moving: OFF</button>
+                </div>
+                <div style="margin: 8px 0;">
+                    <button onclick="pcbCommand('center', [{{ n }}])">Center</button>
+                    <button onclick="pcbCommand('zero', [{{ n }}])">Zero Sensors</button>
+                    <button onclick="pcbCommand('release', [{{ n }}])" title="Servo signal off: no holding force">Release</button>
+                    <span id="pcb{{ n }}_swing" style="font-family:monospace; font-size:12px; margin-left:6px;"></span>
+                </div>
+                <div class="slider-row">
+                    <label>Body Position (x/L)</label>
+                    <input type="range" min="0" max="1" step="0.05" value="{{ pcb_settings[n].x_L }}" oninput="pcbSet({{ n }}, 'x_L', this)">
+                    <span class="val-display">{{ '%.2f' % pcb_settings[n].x_L }}</span>
+                </div>
+                <div class="slider-row">
+                    <label>Servo Gain</label>
+                    <input type="range" min="0.1" max="5.0" step="0.1" value="{{ pcb_settings[n].gain }}" oninput="pcbSet({{ n }}, 'gain', this)">
+                    <span class="val-display">{{ '%.1f' % pcb_settings[n].gain }}</span>
+                </div>
+            </div>
+            {% endfor %}
+            <p id="pcb_servo_error" class="pf-bad" style="font-size:13px;"></p>
+
+            <h3 style="font-size:14px; margin-bottom:5px; border-bottom: 1px solid #CCC; padding-bottom:3px;">PCA9685 PWM Signal (50Hz / 20ms Period)</h3>
             <canvas id="pwmCanvas" style="height: 120px;"></canvas>
         </div>
     </div>
@@ -736,13 +816,30 @@ HTML_TEMPLATE = """
                 const ok = pcb.status === 'ok', el = id => document.getElementById(`pcb${pcb.node}_${id}`);
                 const cells = { ax: 'accX', ay: 'accY', az: 'accZ', gx: 'gyrX', gy: 'gyrY', gz: 'gyrZ',
                                 roll: 'roll', pitch: 'pitch', yaw: 'yaw' };
-                for (const id in cells) el(id).innerText = ok ? pcb[cells[id]].toFixed(1) : '--';
+                for (const id in cells) el(id).innerText = ok && pcb.imu ? pcb[cells[id]].toFixed(1) : '--';
+                const bend = ok && pcb.bend, servo = ok && pcb.servo;
+                el('bend_raw').innerText = bend ? bend.raw : '--';
+                el('bend_neutral').innerText = bend && bend.zeroed ? bend.neutral : '--';
+                el('bend_change').innerText = bend ? (bend.zeroed ? bend.raw - bend.neutral : 'not zeroed') : '--';
+                el('temp').innerText = ok && pcb.temperature !== null ? pcb.temperature.toFixed(1) + ' \u00b0C' : '--';
+                el('hum').innerText = ok && pcb.humidity !== null ? pcb.humidity.toFixed(1) + ' %' : '--';
+                el('srv_state').innerText = servo ? (servo.fault ? 'FAULT' : servo.state) : '--';
+                el('srv_state').style.color = servo && servo.fault ? '#A00000' : '';
+                el('srv_target').innerText = servo ? servo.target_us + ' us' : '--';
+                el('srv_out').innerText = servo && servo.output_us !== null ? servo.output_us + ' us' : '--';
+                const moving = latestData.pcb_servos.running.includes(pcb.node), swing = latestData.pcb_servos.swing[pcb.node];
+                el('run_btn').innerText = moving ? 'Moving: ON' : 'Moving: OFF';
+                el('run_btn').className = moving ? 'btn-on' : 'btn-off';
+                el('swing').innerText = `swing \u00b1${swing.us} us` + (swing.limited ? ' (limit)' : '');
                 el('status').innerText = pcb.detail;
                 el('status').style.color = ok ? '#00A000' : '#A00000';
                 el('label').innerText = `Fish Lite ${pcb.node}` + (ok ? '' : ` (${pcb.status})`);
             }
-            document.getElementById('b1_val').innerText = latestData.bend.sensor1;
-            document.getElementById('b2_val').innerText = latestData.bend.sensor2;
+            document.getElementById('pcb_servo_error').innerText = latestData.pcb_servos.error;
+            const bendNow = bendReadings();
+            document.getElementById('bend_src').innerText = bendNow.source;
+            document.getElementById('b1_val').innerText = bendNow.text[0];
+            document.getElementById('b2_val').innerText = bendNow.text[1];
             const sonar = latestData.sonar;
             const sonarStatus = document.getElementById('sonar_status');
             sonarStatus.innerText = sonar.status;
@@ -774,13 +871,29 @@ HTML_TEMPLATE = """
                 let displayHeading = (magHeading + 360) % 360;
                 document.getElementById('mag_needle').style.transform = `rotate(${magHeading + 90}deg)`;
                 document.getElementById('heading_val').innerText = displayHeading.toFixed(1);
-                drawBendAnimation(latestData.bend.sensor1, latestData.bend.sensor2);
+                drawBendAnimation(...bendReadings().diff);
                 drawAccelTrace();
                 drawSonarTrace();
             }
             drawBodyWave(timeVar);
             drawPWM();
             requestAnimationFrame(animate);
+        }
+
+        function onlinePcbs() {
+            return latestData ? latestData.pcbs.filter(p => p.status === 'ok').map(p => p.node) : [];
+        }
+
+        // The Pi's own flex sensors if they're connected, otherwise the first two PCBs' bend sensors.
+        // diff is the change from straight on the 0-1023 scale (the PCBs send 0-4095).
+        function bendReadings() {
+            const b = latestData.bend, pcbs = latestData.pcbs.filter(p => p.status === 'ok' && p.bend).slice(0, 2);
+            if (b.online || !pcbs.length)
+                return { source: 'S1 | S2 ADC', text: [b.sensor1, b.sensor2], diff: [b.sensor1 - b1_center, b.sensor2 - b2_center] };
+            const change = p => p && p.bend.zeroed ? (p.bend.raw - p.bend.neutral) / 4 : 0;
+            const text = p => p ? (p.bend.zeroed ? String(p.bend.raw) : p.bend.raw + ' (not zeroed)') : '--';
+            return { source: 'Fish Lite ' + pcbs.map(p => p.node).join(' | '), text: [text(pcbs[0]), text(pcbs[1])],
+                     diff: [change(pcbs[0]), change(pcbs[1])] };
         }
 
         function tareBend() {
@@ -790,15 +903,19 @@ HTML_TEMPLATE = """
             }
         }
 
-        function drawBendAnimation(b1, b2) {
+        function tareClicked() {
+            tareBend();
+            const nodes = onlinePcbs();
+            if (nodes.length && !latestData.bend.online) pcbCommand('zero', nodes);    // the PCBs keep their own neutral
+        }
+
+        function drawBendAnimation(diff1, diff2) {
             const cvs = document.getElementById('bendCanvas');
             cvs.width = cvs.clientWidth; cvs.height = cvs.clientHeight;
             const ctx = cvs.getContext('2d');
             ctx.strokeStyle = '#E0E0E0'; ctx.lineWidth = 1;
             for(let i=0; i<cvs.width; i+=20) { ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,cvs.height); ctx.stroke(); }
             for(let i=0; i<cvs.height; i+=20) { ctx.beginPath(); ctx.moveTo(0,i); ctx.lineTo(cvs.width,i); ctx.stroke(); }
-            let diff1 = b1 - b1_center;
-            let diff2 = b2 - b2_center;
             let sensPos = parseFloat(document.getElementById('sens_pos').value);
             let sensNeg = parseFloat(document.getElementById('sens_neg').value);
             let sens1 = (diff1 > 0) ? sensPos : sensNeg;
@@ -973,27 +1090,42 @@ HTML_TEMPLATE = """
             drawWave(pw3, '#CC00CC', 76, 'S3');
         }
 
-        function centerAllServos() {
-            if (servosEnabled['S1']) {
-                servosEnabled['S1'] = false;
-                document.getElementById('s1_power_btn').innerText = 'Power: OFF';
-                document.getElementById('s1_power_btn').className = 'btn-off';
+        function servoButtonsOff() {
+            for (const t of ['S1', 'S2', 'S3']) {
+                servosEnabled[t] = false;
+                const btn = document.getElementById(t.toLowerCase() + '_power_btn');
+                btn.innerText = 'Power: OFF';
+                btn.className = 'btn-off';
             }
-            if (servosEnabled['S2']) {
-                servosEnabled['S2'] = false;
-                document.getElementById('s2_power_btn').innerText = 'Power: OFF';
-                document.getElementById('s2_power_btn').className = 'btn-off';
-            }
-            if (servosEnabled['S3']) {
-                servosEnabled['S3'] = false;
-                document.getElementById('s3_power_btn').innerText = 'Power: OFF';
-                document.getElementById('s3_power_btn').className = 'btn-off';
-            }
-            fetch('/api/command', {
+        }
+
+        async function postServo(path, body) {    // throws with the server's reason if it fails
+            const r = await fetch(path, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ command: 'CENTER_ALL' })
+                headers: { 'Content-Type': 'application/json', 'X-API-Token': TOKEN },
+                body: JSON.stringify(body)
             });
+            if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || 'command failed');
+        }
+
+        async function centerAllServos() {
+            servoButtonsOff();
+            try { await postServo('/api/command', { command: 'CENTER_ALL' }); return true; }
+            catch (e) { alert('Centering failed: ' + e.message); return false; }
+        }
+
+        async function pcbCommand(action, nodes) {
+            try { await postServo('/api/pcb/' + action, { nodes }); return true; }
+            catch (e) { alert(`Fish Lite ${action} failed: ` + e.message); return false; }
+        }
+
+        function pcbToggle(node) {
+            pcbCommand(latestData && latestData.pcb_servos.running.includes(node) ? 'hold' : 'start', [node]);
+        }
+
+        function pcbSet(node, key, slider) {
+            slider.nextElementSibling.innerText = parseFloat(slider.value).toFixed(key === 'gain' ? 1 : 2);
+            postServo('/api/pcb/set', { nodes: [node], [key]: parseFloat(slider.value) }).catch(e => console.error(e));
         }
 
         function togglePower(target) {
@@ -1187,7 +1319,7 @@ HTML_TEMPLATE = """
             const next = document.getElementById('pf1_next');
             const allOk = data.checks.every(c => c.ok);
             next.disabled = !data.ready;
-            next.textContent = allOk ? 'Continue' : (data.ready ? 'Continue Anyway' : 'Servo Driver Required');
+            next.textContent = allOk ? 'Continue' : (data.ready ? 'Continue Anyway' : 'Servo Driver or PCB Required');
         }
 
         async function pfCheck() {
@@ -1195,8 +1327,8 @@ HTML_TEMPLATE = """
             catch (e) { pfShowChecks(null, 'Check failed: ' + errText(e)); }
         }
 
-        function pfCenter() {
-            centerAllServos();
+        async function pfCenter() {
+            if (!await centerAllServos()) return;
             pfCentered = true;
             pfAlignChanged();
         }
@@ -1205,11 +1337,14 @@ HTML_TEMPLATE = """
             document.getElementById('pf2_next').disabled = !(pfCentered && document.getElementById('pf_aligned').checked);
         }
 
-        function pfTare() {
+        async function pfTare() {
             const out = document.getElementById('pf_tare_vals');
             if (!latestData) { out.textContent = 'No sensor data yet, try again.'; return; }
+            const nodes = onlinePcbs();
+            out.textContent = 'Zeroing, keep still...';
+            if (nodes.length && !await pcbCommand('zero', nodes)) { out.textContent = 'Not zeroed. Hold it straight and still, then try again.'; return; }
             tareBend();
-            out.textContent = `Centered at S1 = ${b1_center}, S2 = ${b2_center}`;
+            out.textContent = 'Zeroed' + (nodes.length ? ': Fish Lite ' + nodes.join(', ') : `: S1 = ${b1_center}, S2 = ${b2_center}`);
             pfGo(4);
         }
 
@@ -1231,16 +1366,22 @@ HTML_TEMPLATE = """
             pfGo(5);
         }
 
-        function pfSwim() {
-            for (const t of ['S1', 'S2', 'S3']) {
-                if (!servosEnabled[t]) togglePower(t);
+        async function pfSwim() {
+            const nodes = onlinePcbs();
+            if (nodes.length && !await pcbCommand('start', nodes)) return;
+            if (latestData && latestData.servos.driver) {
+                for (const t of ['S1', 'S2', 'S3']) {
+                    if (!servosEnabled[t]) togglePower(t);
+                }
             }
             pfGo(6);
         }
 
         async function safeStop() {
-            centerAllServos();
-            try { await api('/api/record/stop', 'POST'); } catch (e) { /* not recording or no sudo: servos are still centered */ }
+            servoButtonsOff();
+            try { await postServo('/api/command', { command: 'STOP' }); }
+            catch (e) { alert('STOP: ' + e.message); }
+            try { await api('/api/record/stop', 'POST'); } catch (e) { /* not recording or no sudo: servos are stopped anyway */ }
             setTimeout(refreshStatus, 500);
             setTimeout(refreshFiles, 1000);
             if (pfStep > 5) pfGo(5);
@@ -1248,9 +1389,9 @@ HTML_TEMPLATE = """
 
         const SYS_CONFIRM = {
             'restart-camera': 'Restart the camera stream?',
-            'restart-app': 'Restart the BASS app? Servos will be centered; the page reloads when the app is back (about 15 s).',
-            'reboot': 'Reboot the Pi? Servos are centered and recording stops. Back in about a minute.',
-            'shutdown': 'Shut down the Pi? Servos are centered and recording stops. Wait for the green LED to stop flashing before unplugging.'
+            'restart-app': 'Restart the BASS app? Servos stop; the page reloads when the app is back (about 15 s).',
+            'reboot': 'Reboot the Pi? Servos and recording stop. Back in about a minute.',
+            'shutdown': 'Shut down the Pi? Servos and recording stop. Wait for the green LED to stop flashing before unplugging.'
         };
 
         async function sysAction(action) {

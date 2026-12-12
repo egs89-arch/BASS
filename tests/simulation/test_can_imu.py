@@ -153,6 +153,7 @@ for text, want in (("1,2", [1, 2]), ("2", [2]), (" 3, 1 ,3 ", [3, 1]), ("1,16,ab
     check(f"CAN_NODES={text!r} -> {want}", can_imu.nodes_from_env() == want)
 os.environ["CAN_NODES"] = "1,2,3"
 my_app.can_imu = new_reader()
+my_app.pcb_servos = my_app.FishServos(my_app.can_imu, my_app.gait_wave)
 time.sleep(0.3)
 html = client.get("/").get_data(as_text=True)
 ids = ["cube", "label", "status", "ax", "ay", "az", "gx", "gy", "gz", "roll", "pitch", "yaw"]

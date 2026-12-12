@@ -16,6 +16,7 @@ python tests/simulation/test_app_sensors.py          # IMU, flex sensors, batter
 python tests/simulation/test_ultrasonic.py           # ultrasonic sensor (19 checks)
 python tests/simulation/test_ultrasonic.py nopyserial  # app still runs without pyserial (6 checks)
 python tests/simulation/test_can_imu.py              # two Fish Lite PCBs on a virtual CAN bus
+python tests/simulation/test_can_servo.py            # PCB servos and sensors, STOP and fault handling (simulated PCBs)
 bash tests/simulation/test_can_up.sh                 # CAN bitrate search with fake CAN tools (Git Bash on Windows)
 ```
 Each prints `PASS`/`FAIL` per check and `RESULT: ALL PASSED` at the end.

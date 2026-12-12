@@ -1,8 +1,10 @@
-# --- FISH LITE PCBS OVER CAN: accel, gyro and orientation for the GUI's Fish Lite panels ---
+# --- FISH LITE PCBS OVER CAN: IMU, bend, temperature, humidity and servo state for the GUI ---
 # Called from my_app.py's hardware loop. A background thread does the reading, so a quiet or
 # unplugged bus never slows the servos. Each PCB is optional, like every device in sensors.py.
+# can_servo.py uses the same connection to move the PCBs' servos.
 #
-# bass-can.service (can-up.sh) starts can0; this file only listens on it.
+# The message formats come from fish_control.py, the PCBs' own command-line tool.
+# bass-can.service (can-up.sh) starts can0; this file only listens and sends on it.
 # Wiring (Adafruit 5877 CAN Bus BFF, MCP25625 on SPI0): see README section 2.
 # Settings: /etc/default/bass-can
 
@@ -11,16 +13,19 @@ import os
 import threading
 import time
 
+import fish_control
+
 try:
     import can                  # python-can
-    import read_imu
 except ImportError:
     can = None
 
 CHANNEL = "can0"
 DEFAULT_NODES = (1, 2)
 RETRY_S = 2.0
-STALE_S = 1.0                   # no IMU report from a PCB for this long -> "no data"
+# A reading older than this is not shown. The PCBs send heartbeat and environment less often.
+STALE_S = 1.0
+MAX_AGE_S = {"heartbeat": 1.5, "environment": 2.5}
 NET_DIR = "/sys/class/net"
 BUS_STATE_FILE = "/run/bass-can/status"     # written by can-up.sh
 
@@ -38,9 +43,17 @@ def nodes_from_env():
 
 
 def open_socketcan():
-    # The kernel drops everything but the IMU reports, so other traffic costs no Python time
-    filters = [{"can_id": base, "can_mask": 0x7F0, "extended": False} for base in read_imu.REPORTS]
+    # The kernel drops everything but the PCBs' reports, so other traffic costs no Python time
+    filters = [{"can_id": base, "can_mask": 0x7F0, "extended": False} for base in fish_control.REPORTS]
     return can.Bus(interface="socketcan", channel=CHANNEL, can_filters=filters)
+
+
+def decode(msg):
+    """python-can message -> fish_control.decode()'s dictionary, or None if it isn't a PCB report."""
+    # Linux marks these kinds in the ID's top bits, and fish_control.decode() rejects them by that
+    flags = (msg.is_extended_id << 31) | (msg.is_remote_frame << 30) | (msg.is_error_frame << 29)
+    return fish_control.decode(
+        fish_control.FRAME.pack(msg.arbitration_id | flags, msg.dlc, bytes(msg.data)))
 
 
 def quat_to_euler(x, y, z, w):
@@ -59,12 +72,55 @@ class Pcb:
     """Latest readings from one node."""
     def __init__(self, node):
         self.node = node
-        self.values = dict.fromkeys(
+        self.imu = dict.fromkeys(
             ("accX", "accY", "accZ", "gyrX", "gyrY", "gyrZ", "roll", "pitch", "yaw"), 0.0)
-        self.last_report = None
+        self.latest = {}                # report type -> (time received, decoded message)
+
+    def store(self, msg):
+        kind = msg["type"]
+        if kind == "accel":
+            self.imu.update(accX=msg["x"], accY=msg["y"], accZ=msg["z"])
+        elif kind == "gyro":            # rad/s on the bus, deg/s in the GUI
+            self.imu.update(zip(("gyrX", "gyrY", "gyrZ"), (math.degrees(msg[k]) for k in "xyz")))
+        elif kind == "quat":
+            self.imu.update(zip(("roll", "pitch", "yaw"), quat_to_euler(*(msg[k] for k in "xyzw")) or ()))
+        self.latest[kind] = (time.monotonic(), msg)
+
+    def fresh(self, kind):
+        stamp, msg = self.latest.get(kind, (0.0, None))
+        return msg if msg and time.monotonic() - stamp < MAX_AGE_S.get(kind, STALE_S) else None
 
     def online(self):
-        return self.last_report is not None and time.monotonic() - self.last_report < STALE_S
+        return any(self.fresh(kind) for kind in ("accel", "gyro", "quat", "bend", "servo", "heartbeat"))
+
+    def problem(self):
+        """Why the servo can't be commanded, or None."""
+        heartbeat = self.fresh("heartbeat")
+        if heartbeat is None:
+            return "no heartbeat"
+        if heartbeat["version"] != fish_control.VERSION:
+            return f"firmware V0.{heartbeat['version']}, servo control needs V0.{fish_control.VERSION}"
+        return None
+
+    def telemetry(self):
+        imu_ok = any(self.fresh(kind) for kind in ("accel", "gyro", "quat"))
+        bend, env, servo = self.fresh("bend"), self.fresh("environment"), self.fresh("servo")
+        detail = "online" if imu_ok else "online, but no IMU readings"
+        heartbeat = self.fresh("heartbeat")
+        if heartbeat and self.problem():
+            detail += f" ({self.problem()})"
+        if servo:
+            flags = servo["flags"]      # same meaning as in fish_control.show()
+            servo = {"state": "released" if not flags & 8 else "moving" if flags & 4 else "holding",
+                     "target_us": servo["target_us"], "output_us": servo["output_us"] if flags & 8 else None,
+                     "fault": bool(flags & 64)}
+        return {
+            "detail": detail, "imu": imu_ok, **self.imu,
+            "bend": {"raw": bend["raw"], "neutral": bend["neutral"], "zeroed": bend["zeroed"] == 1} if bend else None,
+            "temperature": env["temperature_c"] if env else None,
+            "humidity": env["humidity_rh"] if env else None,
+            "servo": servo,
+        }
 
 
 class CanImu:
@@ -76,6 +132,8 @@ class CanImu:
         self.pcbs = {node: Pcb(node) for node in self.nodes}
         self.unlisted = set()           # nodes heard that aren't in CAN_NODES
         self.lock = threading.Lock()
+        self.bus = None
+        self.on_report = None           # can_servo.py's callback(node, msg)
         self.last_error = None
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -88,6 +146,7 @@ class CanImu:
                 try:
                     with self.open_bus() as bus:
                         print(f"Listening for Fish Lite PCBs {self.nodes} on {CHANNEL}.")
+                        self.bus = bus
                         while True:
                             msg = bus.recv(timeout=1.0)
                             if msg is not None:
@@ -96,33 +155,49 @@ class CanImu:
                     if str(e) != self.last_error:
                         self.last_error = str(e)
                         print(f"CAN read stopped, retrying every {RETRY_S:.0f}s: {e}")
+                finally:
+                    self.bus = None
             time.sleep(RETRY_S)
 
-    def _handle(self, msg):
-        report = read_imu.parse(msg)
-        if report is None:
+    def _handle(self, frame):
+        msg = decode(frame)
+        if msg is None:
             return
-        node, base, v = report
+        node = msg["node"]
         pcb = self.pcbs.get(node)
         if pcb is None:
             if node not in self.unlisted:
                 self.unlisted = self.unlisted | {node}      # new set: the hardware loop may be reading the old one
                 print(f"Also hearing node {node}. To show it, add it to CAN_NODES in /etc/default/bass-can.")
             return
-        if pcb.last_report is None:
-            print(f"Fish Lite PCB online: node {node}.")
-        if base == read_imu.ACCEL:
-            new = dict(zip(("accX", "accY", "accZ"), v))
-        elif base == read_imu.GYRO:         # rad/s on the bus, deg/s in the GUI
-            new = dict(zip(("gyrX", "gyrY", "gyrZ"), map(math.degrees, v)))
-        else:
-            new = dict(zip(("roll", "pitch", "yaw"), quat_to_euler(*v) or ()))
         with self.lock:
-            pcb.values.update(new)
-            pcb.last_report = time.monotonic()
+            first = not pcb.latest
+            pcb.store(msg)
+        if first:
+            print(f"Fish Lite PCB online: node {node}.")
+        if self.on_report:
+            self.on_report(node, msg)
+
+    def send(self, can_id, payload):
+        bus = self.bus
+        if bus is None:
+            raise RuntimeError("CAN is not running")
+        bus.send(can.Message(arbitration_id=can_id, data=payload, is_extended_id=False), timeout=0.05)
+
+    def problem(self, node):
+        with self.lock:
+            return self.pcbs[node].problem()
+
+    def online(self, node):
+        with self.lock:
+            return self.pcbs[node].online()
+
+    def heard(self, node):
+        """True if the PCB has been there at any time since the app started."""
+        return bool(self.pcbs[node].latest)
 
     def _why_no_data(self):
-        """(status, what to check) for a PCB whose IMU reports aren't arriving."""
+        """(status, what to check) for a PCB that isn't sending anything."""
         if can is None:
             return "offline", "python-can not installed, re-run setup.sh"
         try:
@@ -138,9 +213,12 @@ class CanImu:
 
     def update(self, telemetry):
         with self.lock:
-            rows = [(pcb.node, pcb.online(), dict(pcb.values)) for pcb in self.pcbs.values()]
-        why = None if all(online for _, online, _ in rows) else self._why_no_data()
+            rows = [{"node": pcb.node, "status": "ok" if pcb.online() else None, **pcb.telemetry()}
+                    for pcb in self.pcbs.values()]
+        if any(row["status"] is None for row in rows):
+            status, detail = self._why_no_data()
+            for row in rows:
+                if row["status"] is None:
+                    row.update(status=status, detail=detail)
         # Replaced in one go so the web thread never sees half an update
-        telemetry["pcbs"] = [
-            {"node": node, "status": "ok" if online else why[0], "detail": "online" if online else why[1], **values}
-            for node, online, values in rows]
+        telemetry["pcbs"] = rows

@@ -2,7 +2,7 @@
 
 Control and telemetry for the BASS eel robot. It runs on a Raspberry Pi Zero 2 W: servos on a PCA9685,
 a BMI270 IMU, two flex sensors, a SEN0598 ultrasonic sensor, a UPS battery HAT, the Pi camera and the
-Fish Lite PCBs' IMUs over CAN.
+Fish Lite PCBs over CAN (each with a servo, an IMU, a bend sensor and a temperature/humidity sensor).
 Everything is run from a web page. After the one-time setup below, a normal run needs only a browser.
 
 - **Web GUI:** `http://<pi>:5051`: pre-flight setup, telemetry, gait controls, camera, recordings
@@ -129,13 +129,14 @@ You can close the terminal now. From here on, everything is done from the web pa
 
    | Step | What to do |
    |---|---|
-   | **1. System Check** | Every board, the camera and disk space are checked (and re-checked every 5 s). **OK** = good, **WARN** = works without it, **FAIL** = must fix. Only the servo driver is required. Use the *Restart Camera* / *Show Log* buttons next to a problem, then *Continue*. |
+   | **1. System Check** | Every board, the camera and disk space are checked (and re-checked every 5 s). **OK** = good, **WARN** = works without it, **FAIL** = must fix. Only something to swim with is required: the servo driver or a Fish Lite PCB. Use the *Restart Camera* / *Show Log* buttons next to a problem, then *Continue*. |
    | **2. Center & Align** | *Center All Servos*, check the horns are straight, tick *Horns aligned*, *Continue*. |
-   | **3. Tare Bend Sensors** | Hold the body straight and press *Tare Now*. |
+   | **3. Zero Sensors** | Hold the body straight and still and press *Zero Now*. The PCBs' servos won't start without this. |
    | **4. Camera & Recording** | Check the stream says *stream live*. *Start Recording* or *Skip*. |
-   | **5. Swim** | *Start Swimming* turns on servos S1–S3. Adjust the gait with the sliders further down. |
+   | **5. Swim** | *Start Swimming* starts the PCBs' servos, and S1–S3 if the servo driver is connected. Adjust the gait with the sliders further down. |
 
-4. **STOP (Safe)**, top right of the card, always works: it centers all servos and stops recording.
+4. **STOP (Safe)**, top right of the card, always works: the PCBs' servos hold where they are, the servo driver's servos go to
+   center, and recording stops.
 5. **When you're done:** press **Shut Down Pi** in the *System* row and wait for the green LED to stop
    flashing before you unplug or switch off the battery. Pulling power without this can corrupt the SD card.
 
@@ -143,10 +144,22 @@ The **System** row also has *Restart Camera*, *Restart App* (the page reloads by
 *Reboot Pi*, and a log viewer (`bass`, `mediamtx`, `cam-record`, `bass-can`).
 
 ### Fish Lite PCBs (CAN)
-Each PCB has its own panel and System Check row with its acceleration, gyro and orientation. At boot the Pi
+Each PCB has its own panel and System Check row with its acceleration, gyro, orientation, bend, temperature,
+humidity and servo state. The body-bend drawing uses the PCBs when no ADS1115 is connected. At boot the Pi
 listens at 500k, 1M, 250k and 125k bit/s until it hears a PCB's IMU messages, so the PCBs can be switched on
 before or after the Pi.
 The Fish Lite V0.5 runs at 500k.
+
+**Servos.** Each PCB moves one servo, with its own controls under *Actuator Configurations*. They follow the same
+gait as S1–S3. Set *Body Position* to where the servo sits (0 = head, 1 = tail; node 1 starts at 0.3, node 2 at 0.7).
+- Pulses always stay inside 1300–1700 µs, about ±24°. *swing … (limit)* means the sliders ask for more than that.
+- A servo starts only after *Center* and *Zero*, and eases into the gait over 2 seconds.
+- If any PCB faults, stops reporting or can't be reached, all PCB servos hold and the reason is shown in red.
+- *Release* switches the servo signal off, so nothing holds the body in place. *Center* it before starting again.
+- Setpoints go out 20 times a second, so strokes get coarse above about 2 Hz.
+
+`fish_control.py` is the PCBs' own command-line tool (`python3 ~/BASS/fish_control.py`, or with `--monitor` to only
+watch). Don't send commands with it while the web app is moving the servos.
 
 To fix the bitrate, or to change which PCBs are shown (`CAN_NODES=1,2`), edit `/etc/default/bass-can` over SSH
 (`sudo nano /etc/default/bass-can`) and reboot. To print the raw readings over SSH, run
@@ -179,6 +192,10 @@ instead.
 | Fish Lite: *CAN converter not found* | The Pi can't talk to the BFF. Check its 3V, GND, SCK, MOSI, MISO and A3 connections, and solder any that are only pushed in. The Pi retries every few seconds, so no reboot is needed. If it stays like this with good wiring, cut the Pi's power completely and start again. If it says *driver not loaded*, run `setup.sh` and reboot. |
 | Fish Lite: *searching for the bitrate* | No IMU messages at any bitrate. Is the PCB powered? Check the BFF's INT jumper is soldered, its A0 and 5V wires, CAN H/L not swapped, and the 60 Ω termination (section 2). If `candump can0` shows other messages, set `CAN_BITRATE=500000` in `/etc/default/bass-can` and reboot. |
 | Fish Lite: *can0 up* but no data | If it never worked: the bitrate is right but no IMU reports arrive, so check the PCB's node number is in `CAN_NODES` (the row names any other node it hears), and that no two PCBs share a number. If it stopped: check the PCB's power and CAN wires. |
+| Fish Lite: *center and zero it first* | Do pre-flight steps 2 and 3 again. The PCB forgets them when it loses power. |
+| Fish Lite: *IMU moving* or *unstable bend* | Keep the body still while zeroing. |
+| Fish Lite: *HOLD not confirmed* | The Pi couldn't reach the PCB. It should hold by itself. If the servo is still moving, switch off its power. |
+| Fish Lite: temperature and humidity show `--` | That PCB isn't sending them. Check its SHT40 sensor is fitted. |
 | Button says *sudo refused* | Run `./setup.sh` again (it installs `/etc/sudoers.d/bass`). |
 | *Start recording failed* | Show Log → `cam-record`. The camera stream has to be live first. |
 | `mediamtx` won't start at all | The included binary is 32-bit ARM. Replace it with the 64-bit one: `cd ~/BASS && tar -xzf mediamtx_v1.7.0_linux_arm64v8.tar.gz mediamtx`, then reboot. |
@@ -200,7 +217,8 @@ also included. See [tests/README.md](tests/README.md).
 |---|---|
 | [my_app.py](my_app.py) | The web app: GUI, pre-flight panel, servo gait loop, battery, recording API |
 | [sensors.py](sensors.py), [bmi270_config.py](bmi270_config.py) | IMU, flex sensor and ultrasonic drivers |
-| [can_imu.py](can_imu.py), [read_imu.py](read_imu.py) | Fish Lite PCBs over CAN: the web app's reader, and the decoder (also a command-line viewer) |
+| [can_imu.py](can_imu.py), [can_servo.py](can_servo.py) | Fish Lite PCBs over CAN: the web app's sensor reader and servo control |
+| [fish_control.py](fish_control.py), [read_imu.py](read_imu.py) | Command-line tools for the PCBs. `fish_control.py` also defines the message formats the web app uses |
 | [can-up.sh](can-up.sh) | Finds the CAN bitrate and starts `can0` at boot |
 | [setup.sh](setup.sh) | One-time Pi setup (section 4) |
 | [start-camera.sh](start-camera.sh), [mediamtx.yml](mediamtx.yml), `mediamtx` | Camera capture and streaming |
